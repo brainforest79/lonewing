@@ -17,6 +17,19 @@ final class GameScene: SKScene {
     private let shipRadius: CGFloat = 8
     private let nearMissDistance: CGFloat = 14
 
+    // Music clock and rocks on the beat (GameMusic.m4a: 170 BPM, beats 0...499 are used in each loop)
+    private let beatInterval: TimeInterval = 60.0 / 170.0
+    private let beatsPerLoop = 500
+    private let musicSnapThreshold: TimeInterval = 0.1  // bigger difference to the track: jump to the track
+    private let musicCorrection: TimeInterval = 0.1     // smaller difference: fix this share per frame
+    private let firstRockMinSeconds: TimeInterval = 2   // the first rock is at least this far away
+    private let rockSpawnOffset: CGFloat = 360          // rocks appear this far right of the screen edge
+    private let terrainLookahead: CGFloat = 480         // terrain is generated this far right of the screen edge
+    private let lateProgress: CGFloat = 0.75            // from this progress on, rocks come closer together
+    private let fourBeatChanceEarly: CGFloat = 0.7      // chance of a 4 beat gap before midSpeedTime (else 2)
+    private let twoBeatChanceMid: CGFloat = 0.7         // chance of a 2 beat gap until lateProgress (else 4)
+    private let twoBeatChanceLate: CGFloat = 0.9        // chance of a 2 beat gap after lateProgress (else 4)
+
     // MARK: - State
 
     private enum State { case ready, playing, crashed }
@@ -48,11 +61,12 @@ final class GameScene: SKScene {
         let spin: CGFloat
     }
     private var obstacles: [Obstacle] = []
-    private var obstacleTimer: CGFloat = 1.5
+    private var nextRockBeat = 0   // beat (0...499) on which the next rock reaches the ship
+    private var musicTime: TimeInterval = 0   // position in the current loop of the song
 
     // Shield / life: two points. Small rock = 1, large rock = 2, walls = instant death.
     private let maxShield = 2
-    private let largeObstacleRadius: CGFloat = 34
+    private let largeObstacleRadius: CGFloat = 40
     private let shieldRegenInterval: CGFloat = 5   // seconds per regained point
     private var shieldPoints = 2
     private var shieldRegenTimer: CGFloat = 0
@@ -230,7 +244,6 @@ final class GameScene: SKScene {
         trail.targetNode = self
 
         ship.addChild(trail)
-        ship.addChild(shipGlow)
         ship.addChild(shipBody)
         ship.addChild(shipSprite)
 
@@ -833,6 +846,9 @@ final class GameScene: SKScene {
         resetShield()
         MusicPlayer.shared.game()
         MusicPlayer.shared.startThrusters()
+        // The game track may only have started playing now: take its position straight away.
+        if let track = MusicPlayer.shared.gameTrackTime { musicTime = track }
+        nextRockBeat = firstBeat(multipleOf: 4, atLeast: firstRockMinSeconds)
     }
 
     private func crash() {
@@ -1004,6 +1020,7 @@ final class GameScene: SKScene {
         let dt = CGFloat(lastTime == 0 ? 0 : min(currentTime - lastTime, 1.0 / 30.0))
         lastTime = currentTime
 
+        updateMusicClock(dt: dt)
         if state == .playing {
             runTime += dt
             speedValue = speed(at: runTime)
@@ -1131,7 +1148,7 @@ final class GameScene: SKScene {
         ceilBand = (-size.height * 0.08)...(-size.height * 0.08)
         var x = -segmentSpacing
         var previous = Segment(x: x - segmentSpacing, floorH: size.height * 0.08, ceilH: -size.height * 0.08)
-        while x < size.width + segmentSpacing * 2 {
+        while x < size.width + terrainLookahead {
             var s = nextSegment(after: previous)
             s.x = x
             segments.append(s)
@@ -1140,7 +1157,7 @@ final class GameScene: SKScene {
         }
         for obstacle in obstacles { obstacle.node.removeFromParent() }
         obstacles.removeAll()
-        obstacleTimer = 1.5
+        nextRockBeat = firstBeat(multipleOf: 4, atLeast: firstRockMinSeconds)
     }
 
     /// Moves one edge of the terrain along a straight slope, picking a new slope every few points.
@@ -1212,7 +1229,7 @@ final class GameScene: SKScene {
     private func scrollTunnel(by amount: CGFloat) {
         for i in segments.indices { segments[i].x -= amount }
         while segments.count > 2 && segments[1].x < 0 { segments.removeFirst() }
-        while let last = segments.last, last.x < size.width + segmentSpacing {
+        while let last = segments.last, last.x < size.width + terrainLookahead {
             segments.append(nextSegment(after: last))
         }
     }
@@ -1237,12 +1254,13 @@ final class GameScene: SKScene {
 
     // MARK: - Obstacles
 
+    /// A rock outline with sharp corners (mitered joins are applied where the rock is drawn).
     private static func asteroidPath(radius: CGFloat) -> CGPath {
         let count = Int.random(in: 7...9)
         let path = CGMutablePath()
         for i in 0..<count {
             let angle = 2 * CGFloat.pi * CGFloat(i) / CGFloat(count) + CGFloat.random(in: -0.2...0.2)
-            let r = radius * CGFloat.random(in: 0.75...1.05)
+            let r = radius * CGFloat.random(in: 0.7...1.1)
             let p = CGPoint(x: cos(angle) * r, y: sin(angle) * r)
             if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
         }
@@ -1251,9 +1269,17 @@ final class GameScene: SKScene {
     }
 
     /// Adds a rock just off the right edge, only where there is room to fly past it.
-    private func spawnObstacle() -> Bool {
-        let x = size.width + 80
-        let radius = CGFloat.random(in: 24...(38 + 24 * progress))
+    private enum SpawnResult { case spawned, noRoom, onScreen }
+
+    private func spawnObstacle(atX x: CGFloat) -> SpawnResult {
+        // Large rocks are rare, big and wrapped in a shield; small rocks are small.
+        let isLarge = CGFloat.random(in: 0..<1) < 0.12
+        let shieldScale: CGFloat = 1.25
+        let rockRadius = isLarge ? CGFloat.random(in: 50...(58 + 14 * progress)) : CGFloat.random(in: 16...(22 + 8 * progress))
+        // The shield counts as part of a large rock for room and collisions.
+        let radius = isLarge ? rockRadius * shieldScale : rockRadius
+        // A rock must never pop up on the visible screen.
+        guard x - radius >= size.width else { return .onScreen }
 
         // The highest ground and lowest ceiling under the rock.
         var floorTop: CGFloat = 0
@@ -1264,34 +1290,177 @@ final class GameScene: SKScene {
             ceilBottom = min(ceilBottom, t.ceilY)
         }
         // Leave at least 90 points free around the rock, so one side is always passable.
-        guard ceilBottom - floorTop >= radius * 2 + 90 else { return false }
+        guard ceilBottom - floorTop >= radius * 2 + 90 else { return .noRoom }
 
-        let node = SKShapeNode(path: GameScene.asteroidPath(radius: radius))
+        let rockPath = GameScene.asteroidPath(radius: rockRadius)
+        let node = SKShapeNode(path: rockPath)
         node.lineWidth = 3
-        node.lineJoin = .round
+        node.lineJoin = .miter
+        node.miterLimit = 10
+        if isLarge {
+            // Orange/yellow shield line around the rock, like the ship's.
+            var scale = CGAffineTransform(scaleX: shieldScale, y: shieldScale)
+            let shieldNode = SKShapeNode(path: rockPath.copy(using: &scale) ?? rockPath)
+            shieldNode.strokeColor = UIColor(red: 1, green: 0.7, blue: 0.1, alpha: 0.9)
+            shieldNode.fillColor = UIColor(red: 1, green: 0.7, blue: 0.1, alpha: 0.12)
+            shieldNode.lineWidth = 2
+            shieldNode.lineJoin = .round
+            shieldNode.zPosition = 1
+            node.addChild(shieldNode)
+
+            // Warning mark above the rock while it is still on its way to the ship.
+            let warning = SKLabelNode(text: "!")
+            warning.name = "warning"
+            warning.fontName = "AvenirNext-Heavy"
+            warning.fontSize = 34
+            warning.fontColor = UIColor(red: 1, green: 0.7, blue: 0.1, alpha: 1)
+            warning.verticalAlignmentMode = .center
+            warning.horizontalAlignmentMode = .center
+            warning.zPosition = 2
+            warning.run(.repeatForever(.sequence([.fadeAlpha(to: 0.35, duration: 0.25), .fadeAlpha(to: 1, duration: 0.25)])))
+            node.addChild(warning)
+        }
         node.zPosition = 3
         node.position = CGPoint(x: x, y: CGFloat.random(in: (floorTop + radius + 10)...(ceilBottom - radius - 10)))
         addChild(node)
         obstacles.append(Obstacle(node: node, radius: radius, spin: CGFloat.random(in: -0.6...0.6)))
-        return true
+        return .spawned
     }
 
     private func updateObstacles(scrolled: CGFloat, dt: CGFloat) {
-        if state == .playing {
-            obstacleTimer -= dt
-            if obstacleTimer <= 0 {
-                // If there was no room, try again very soon.
-                obstacleTimer = spawnObstacle() ? CGFloat.random(in: 0.8...1.5) * (1 - 0.4 * progress) : 0.15
-            }
-        }
         for obstacle in obstacles {
             obstacle.node.position.x -= scrolled
             obstacle.node.zRotation += obstacle.spin * dt
+            if let warning = obstacle.node.childNode(withName: "warning") {
+                // The "!" sits in front of the rock (towards the ship), upright whatever the rock's
+                // rotation. While the rock is still off screen it waits at the right edge.
+                let angle = obstacle.node.zRotation
+                let rockX = obstacle.node.position.x
+                let sceneX = min(rockX - obstacle.radius - 28, size.width - 30)
+                let dx = sceneX - rockX
+                warning.zRotation = -angle
+                warning.position = CGPoint(x: dx * cos(angle), y: -dx * sin(angle))
+                warning.isHidden = obstacle.node.position.x < ship.position.x
+            }
         }
         obstacles.removeAll { obstacle in
             guard obstacle.node.position.x < -obstacle.radius - 20 else { return false }
             obstacle.node.removeFromParent()
             return true
+        }
+        // Spawn after the existing rocks moved, so a new rock is exactly where the beat plan put it.
+        if state == .playing { spawnRockOnBeat() }
+    }
+
+    // MARK: - Music clock and beats
+
+    /// Keeps `musicTime` (position in the current loop of the song) in step with the game track.
+    /// Runs in every state, so the time is already right when a run starts.
+    private func updateMusicClock(dt: CGFloat) {
+        let duration = MusicPlayer.shared.gameTrackDuration
+        func wrapped(_ time: TimeInterval) -> TimeInterval {
+            let t = time.truncatingRemainder(dividingBy: duration)
+            return t < 0 ? t + duration : t
+        }
+        musicTime = wrapped(musicTime + TimeInterval(dt))
+        // Music off: the clock simply runs on dt.
+        guard let track = MusicPlayer.shared.gameTrackTime else { return }
+        // Shortest difference, also across the loop point.
+        var difference = track - musicTime
+        if difference > duration / 2 { difference -= duration }
+        if difference < -duration / 2 { difference += duration }
+        if abs(difference) > musicSnapThreshold {
+            musicTime = wrapped(track)
+        } else {
+            musicTime = wrapped(musicTime + difference * musicCorrection)
+        }
+    }
+
+    /// Seconds from now until the given beat, also across the loop point (0 up to the song length).
+    /// A result of more than half the song length means the beat has just passed.
+    private func timeUntilBeat(_ beat: Int) -> TimeInterval {
+        let time = Double(beat) * beatInterval - musicTime
+        return time < 0 ? time + MusicPlayer.shared.gameTrackDuration : time
+    }
+
+    private func hasBeatPassed(_ timeUntil: TimeInterval) -> Bool {
+        timeUntil > MusicPlayer.shared.gameTrackDuration / 2
+    }
+
+    /// The first beat that is a multiple of `step` and at least `seconds` away.
+    private func firstBeat(multipleOf step: Int, atLeast seconds: TimeInterval) -> Int {
+        var best = 0
+        var bestTime = TimeInterval.greatestFiniteMagnitude
+        for beat in stride(from: 0, to: beatsPerLoop, by: step) {
+            let time = timeUntilBeat(beat)
+            if time >= seconds, !hasBeatPassed(time), time < bestTime {
+                best = beat
+                bestTime = time
+            }
+        }
+        return best
+    }
+
+    /// Distance in points that the tunnel scrolls from the start of the run until `time` seconds in
+    /// (the area under `speed(at:)`, using the same breakpoints).
+    private func distanceScrolled(upTo time: CGFloat) -> CGFloat {
+        guard time > 0 else { return 0 }
+        let rise1 = midSpeed - startSpeed
+        let rise2 = maxSpeed - midSpeed
+        let t1 = min(time, midSpeedTime)
+        var total = startSpeed * t1 + rise1 * t1 * t1 / (2 * midSpeedTime)
+        if time > midSpeedTime {
+            let t2 = min(time, maxSpeedTime) - midSpeedTime
+            total += midSpeed * t2 + rise2 * t2 * t2 / (2 * (maxSpeedTime - midSpeedTime))
+        }
+        if time > maxSpeedTime { total += maxSpeed * (time - maxSpeedTime) }
+        return total
+    }
+
+    /// Distance the tunnel scrolls during the next `seconds` of the run.
+    private func distanceScrolled(over seconds: TimeInterval) -> CGFloat {
+        distanceScrolled(upTo: runTime + CGFloat(seconds)) - distanceScrolled(upTo: runTime)
+    }
+
+    /// How many beats until the rock after this one.
+    private func rockBeatGap() -> Int {
+        let roll = CGFloat.random(in: 0..<1)
+        if runTime < midSpeedTime { return roll < fourBeatChanceEarly ? 4 : 2 }
+        if progress < lateProgress { return roll < twoBeatChanceMid ? 2 : 4 }
+        return roll < twoBeatChanceLate ? 2 : 4
+    }
+
+    /// Moves `nextRockBeat` to the next even beat that is still ahead and far enough away
+    /// to appear off screen.
+    private func skipToReachableBeat(spawnDistance: CGFloat) {
+        var beat = nextRockBeat
+        for _ in 0..<(beatsPerLoop / 2) {
+            beat = (beat + 2) % beatsPerLoop
+            let time = timeUntilBeat(beat)
+            if !hasBeatPassed(time), distanceScrolled(over: time) > spawnDistance {
+                nextRockBeat = beat
+                return
+            }
+        }
+        nextRockBeat = firstBeat(multipleOf: 2, atLeast: firstRockMinSeconds)
+    }
+
+    /// Spawns the next rock once its beat is close enough that it starts just off screen,
+    /// placed so that it reaches the ship exactly on the beat.
+    private func spawnRockOnBeat() {
+        let spawnDistance = size.width + rockSpawnOffset - ship.position.x
+        let time = timeUntilBeat(nextRockBeat)
+        if hasBeatPassed(time) {
+            skipToReachableBeat(spawnDistance: spawnDistance)
+            return
+        }
+        let rockDistance = distanceScrolled(over: time)
+        guard rockDistance <= spawnDistance else { return }
+
+        switch spawnObstacle(atX: ship.position.x + rockDistance) {
+        case .spawned: nextRockBeat = (nextRockBeat + rockBeatGap()) % beatsPerLoop
+        case .noRoom: nextRockBeat = (nextRockBeat + 2) % beatsPerLoop
+        case .onScreen: skipToReachableBeat(spawnDistance: spawnDistance)
         }
     }
 

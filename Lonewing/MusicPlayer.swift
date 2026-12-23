@@ -70,6 +70,18 @@ final class MusicPlayer: NSObject {
     func game() { play(.game, volume: gameVolume, duration: 0.3) }
     func crash() { play(.game, volume: crashVolume, duration: 0.1) }
 
+    /// Position in the game track that the player hears now, in seconds: the player's
+    /// currentTime minus the output latency. `nil` when the game track is not playing.
+    var gameTrackTime: TimeInterval? {
+        guard let player = players[.game], player.isPlaying else { return nil }
+        var time = player.currentTime - AVAudioSession.sharedInstance().outputLatency
+        if time < 0 { time += player.duration }
+        return time
+    }
+
+    /// Length of the game track in seconds (176.8 if the file is missing).
+    var gameTrackDuration: TimeInterval { players[.game]?.duration ?? 176.8 }
+
     private func setUpThrusters() {
         guard let url = Bundle.main.url(forResource: "ThrustersSound", withExtension: "mp3") else {
             print("MusicPlayer: ThrustersSound.mp3 is not in the app bundle")
