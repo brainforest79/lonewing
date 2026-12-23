@@ -8,9 +8,11 @@ final class GameScene: SKScene {
     // MARK: - Tuning (change these values to test the feel)
 
     private let segmentSpacing: CGFloat = 32      // distance between tunnel points
-    private let startSpeed: CGFloat = 320         // points per second
-    private let maxSpeed: CGFloat = 1200
-    private let acceleration: CGFloat = 14        // speed added per second
+    private let startSpeed: CGFloat = 900         // points per second at the start of a run (0 s)
+    private let midSpeed: CGFloat = 1100           // points per second at midSpeedTime
+    private let maxSpeed: CGFloat = 1500          // top speed, reached at maxSpeedTime and kept after
+    private let midSpeedTime: CGFloat = 11.3      // seconds into the run when midSpeed is reached
+    private let maxSpeedTime: CGFloat = 66        // seconds into the run when maxSpeed is reached
     private let dragSensitivity: CGFloat = 1.6    // 1.0 = ship follows finger exactly
     private let shipRadius: CGFloat = 8
     private let nearMissDistance: CGFloat = 14
@@ -61,6 +63,7 @@ final class GameScene: SKScene {
 
     private var speedValue: CGFloat = 0
     private var distance: CGFloat = 0
+    private var runTime: CGFloat = 0   // seconds since the run started
     private var lastTime: TimeInterval = 0
     private var lastTouchY: CGFloat?
     private var pendingDrag: CGFloat = 0
@@ -826,6 +829,7 @@ final class GameScene: SKScene {
         state = .playing
         speedValue = startSpeed
         distance = 0
+        runTime = 0
         resetShield()
         MusicPlayer.shared.game()
         MusicPlayer.shared.startThrusters()
@@ -1001,7 +1005,8 @@ final class GameScene: SKScene {
         lastTime = currentTime
 
         if state == .playing {
-            speedValue = min(maxSpeed, speedValue + acceleration * dt)
+            runTime += dt
+            speedValue = speed(at: runTime)
             distance += speedValue * dt / 10
         }
         let scrollSpeed = state == .crashed ? speedValue * 0.15 : speedValue
@@ -1097,6 +1102,20 @@ final class GameScene: SKScene {
     }
 
     // MARK: - Terrain
+
+    /// Speed in points per second, depending only on seconds since the run started:
+    /// linear 0 s → midSpeedTime (startSpeed → midSpeed), then linear → maxSpeedTime
+    /// (midSpeed → maxSpeed), and maxSpeed after that.
+    private func speed(at runTime: CGFloat) -> CGFloat {
+        if runTime <= 0 { return startSpeed }
+        if runTime < midSpeedTime {
+            return startSpeed + (midSpeed - startSpeed) * runTime / midSpeedTime
+        }
+        if runTime < maxSpeedTime {
+            return midSpeed + (maxSpeed - midSpeed) * (runTime - midSpeedTime) / (maxSpeedTime - midSpeedTime)
+        }
+        return maxSpeed
+    }
 
     private var progress: CGFloat {
         min(1, max(0, (speedValue - startSpeed) / (maxSpeed - startSpeed)))
