@@ -4,7 +4,7 @@ import CoreGraphics
 /// The ships the player can choose from. To add one, give it a vector outline in `outline`,
 /// or drop a PNG (nose pointing right) into the project and return its name from `textureName`.
 enum Ship: String, CaseIterable {
-    case dart, manta, kite, flatKite, stinger
+    case manta, dart, kite, flatKite, stinger   // the order of the select ship menu
 
     var title: String {
         switch self {
@@ -100,7 +100,7 @@ enum Ship: String, CaseIterable {
     static var selected: Ship {
         get {
             let raw = UserDefaults.standard.string(forKey: "selectedShip") ?? ""
-            return Ship(rawValue: raw) ?? .dart
+            return Ship(rawValue: raw) ?? .manta
         }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "selectedShip") }
     }
