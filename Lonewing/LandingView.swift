@@ -97,7 +97,39 @@ struct LandingView: View {
     @AppStorage("trail.core") private var trailCore = true
     @AppStorage("trail.debris") private var trailDebris = true
 
+    @AppStorage("background.style") private var backgroundStyle = BackgroundStyle.classic
+
     private var debugMenu: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                ForEach(BackgroundStyle.allCases, id: \.self) { style in
+                    Button { backgroundStyle = style } label: {
+                        Text(style.title)
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(backgroundStyle == style ? Color.black : .white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(backgroundStyle == style ? Color.white : Color.white.opacity(0.15))
+                    }
+                }
+            }
+            trailMenu
+            Button {
+                UserDefaults.standard.set(0, forKey: "bestDistance")
+                UserDefaults.standard.set(0, forKey: "lastCrashDistance")
+                NotificationCenter.default.post(name: .debugResetScore, object: nil)
+            } label: {
+                Text("RESET SCORE")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color.red.opacity(0.6))
+            }
+        }
+    }
+
+    private var trailMenu: some View {
         HStack(spacing: 6) {
             ForEach(TrailStyle.allCases, id: \.self) { style in
                 Button { trailStyle = style } label: {

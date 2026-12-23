@@ -45,6 +45,25 @@ enum TrailStyle: String, CaseIterable {
     var usesFlame: Bool { self == .wedge || self == .beatWedge }
 }
 
+/// What is drawn behind the tunnel. Picked in the debug menu on the landing screen.
+enum BackgroundStyle: String, CaseIterable {
+    case classic    // ridges, drifting squares, light beams and speed lines; hue shifts with speed
+    case calm       // only the faded ridges, in one steady color
+    case nightSky   // deep indigo sky with slow twinkling stars and a soft moon glow
+
+    var title: String {
+        switch self {
+        case .classic: return "BUSY"
+        case .calm: return "CALM"
+        case .nightSky: return "NIGHT"
+        }
+    }
+
+    static var current: BackgroundStyle {
+        BackgroundStyle(rawValue: UserDefaults.standard.string(forKey: "background.style") ?? "") ?? .classic
+    }
+}
+
 /// The exhaust style plus the two extras that go with the wedge styles. Stored in UserDefaults
 /// (the debug menu writes the same keys through @AppStorage).
 struct TrailConfig: Equatable {

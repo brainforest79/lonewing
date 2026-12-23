@@ -1,6 +1,13 @@
 import SpriteKit
 import UIKit
 
+#if DEBUG
+extension Notification.Name {
+    /// Posted by the debug menu on the landing screen.
+    static let debugResetScore = Notification.Name("debugResetScore")
+}
+#endif
+
 /// First playable step: a ship flies through an endless neon tunnel.
 /// Drag up and down anywhere on the screen to steer. Speed increases all the time.
 final class GameScene: SKScene {
@@ -97,10 +104,16 @@ final class GameScene: SKScene {
     /// Set by the app so the landing screen can be shown again.
     var onReturnToLobby: (() -> Void)?
 
-    private var best: Int {
-        get { UserDefaults.standard.integer(forKey: "bestDistance") }
-        set { UserDefaults.standard.set(newValue, forKey: "bestDistance") }
+    // Kept in memory (loaded once in setUp) and written to UserDefaults only when they change.
+    private var best = 0 {
+        didSet { if best != oldValue { UserDefaults.standard.set(best, forKey: "bestDistance") } }
     }
+    #if DEBUG
+    private var resetScoreObserver: NSObjectProtocol?
+    #endif
+    // What the HUD labels currently show, so the text is only set when the numbers change.
+    private var shownScore = -1
+    private var shownBest = -1
 
     // Markers in the tunnel: the high score (trophy) and where the last run ended (cross).
     private let recordMarker = SKNode()
@@ -111,22 +124,20 @@ final class GameScene: SKScene {
     private let recordIndicatorLabel = SKLabelNode()
     private let crashIndicator = SKNode()
     private let crashIndicatorLabel = SKLabelNode()
-    private let metersPerPoint: CGFloat = 10   // matches `distance += speed * dt / 10`
+    private let metersPerPoint: CGFloat = 20   // matches `distance += speed * dt / 20`
 
-    private var lastCrashDistance: Int {
-        get { UserDefaults.standard.integer(forKey: "lastCrashDistance") }
-        set { UserDefaults.standard.set(newValue, forKey: "lastCrashDistance") }
+    private var lastCrashDistance = 0 {
+        didSet { if lastCrashDistance != oldValue { UserDefaults.standard.set(lastCrashDistance, forKey: "lastCrashDistance") } }
     }
 
     // MARK: - Nodes
 
     private let topWall = SKShapeNode()
     private let bottomWall = SKShapeNode()
-    private let topGlow = SKShapeNode()
-    private let bottomGlow = SKShapeNode()
     private let ship = SKNode()
     private let shipBody = SKShapeNode()
-    private let shipGlow = SKSpriteNode()
+    /// Current neon color of the ship: used for the explosion and the GLOW exhaust.
+    private var shipGlowColor = UIColor.white
     /// Translucent hexagon drawn around the ship.
     private let shield = SKShapeNode()
     private let trail = SKEmitterNode()
@@ -152,8 +163,11 @@ final class GameScene: SKScene {
     private var trailConfig = TrailConfig.current
     private var flameFlicker: CGFloat = 1
     private var flameFlickerTimer: CGFloat = 0
+    private var flameSlide: CGFloat = 0   // the flame's vertical offset from the ship's center
+    private var flameSwing: CGFloat = 0   // the flame's angle relative to the ship
     private let cam = SKCameraNode()
     private var speedLines: [SKSpriteNode] = []
+    private var backgroundStyle = BackgroundStyle.current
 
     // Parallax: faded distant ridges behind the terrain, plus drifting squares and light beams.
     private struct ParallaxLayer {
@@ -219,6 +233,20 @@ final class GameScene: SKScene {
     private func setUp() {
         anchorPoint = .zero
         view?.isMultipleTouchEnabled = false
+        best = UserDefaults.standard.integer(forKey: "bestDistance")
+        lastCrashDistance = UserDefaults.standard.integer(forKey: "lastCrashDistance")
+        #if DEBUG
+        // Debug menu: reset the best score and the last crash marker.
+        resetScoreObserver = NotificationCenter.default.addObserver(
+            forName: .debugResetScore, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.best = 0
+                self?.lastCrashDistance = 0
+                self?.updateHUD()
+            }
+        }
+        #endif
 
         addChild(cam)
         camera = cam
@@ -230,25 +258,11 @@ final class GameScene: SKScene {
             wall.zPosition = 1
             addChild(wall)
         }
-        for glow in [topGlow, bottomGlow] {
-            glow.fillColor = .clear
-            glow.lineWidth = 12
-            glow.lineJoin = .round
-            glow.blendMode = .add
-            glow.zPosition = 2
-            addChild(glow)
-        }
 
-        // Ship: a flat white triangle with a glow behind it.
+        // Ship: a flat white triangle.
         shipBody.path = GameScene.dartPath(scale: 1)
         shipBody.fillColor = .white
         shipBody.strokeColor = .clear
-
-        shipGlow.texture = glowTexture
-        shipGlow.size = CGSize(width: 70, height: 70)
-        shipGlow.blendMode = .add
-        shipGlow.colorBlendFactor = 1
-        shipGlow.alpha = 0.7
 
         // Trail particles stay in the scene, so vertical moves leave a curve.
         trail.particleTexture = glowTexture
@@ -1084,7 +1098,11 @@ final class GameScene: SKScene {
     /// Picks up debug-menu changes, then sizes the flame: it grows with speed, flickers, and in
     /// the beat style kicks longer on every beat of the music.
     private func updateFlame(dt: CGFloat) {
-        if TrailConfig.current != trailConfig { applyTrailStyle() }
+        // Only the debug menu changes these, and it is only reachable while the scene is ready.
+        if state == .ready {
+            if TrailConfig.current != trailConfig { applyTrailStyle() }
+            if BackgroundStyle.current != backgroundStyle { buildLandscape() }
+        }
         if trailConfig.style == .mixed {
             updateMixedTrail(dt: dt)
             return
@@ -1097,6 +1115,17 @@ final class GameScene: SKScene {
             flameFlicker = CGFloat.random(in: 0.85...1.15)
         }
         var length = (12 + 14 * progress) * flameFlicker
+        // React to steering: the flame lags behind the ship's tilt (it swings against it),
+        // and stretches a little while the ship is moving up or down.
+        let steer = min(1, abs(shipVelocityY) / (size.height * 1.5))
+        let swingTarget = -ship.zRotation * 0.7
+        flameSwing += (swingTarget - flameSwing) * min(1, dt * 7)
+        flame.zRotation = flameSwing
+        // It also slides opposite to the vertical movement, then drifts back to the center.
+        let slideTarget = max(-9, min(9, -shipVelocityY * 0.03))
+        flameSlide += (slideTarget - flameSlide) * min(1, dt * 7)
+        flame.position.y = flameSlide
+        length *= 1 + 0.5 * steer
         if trailConfig.style == .beatWedge {
             // 1 right on the beat, falling to 0 before the next one.
             let phase = musicTime.truncatingRemainder(dividingBy: beatInterval) / beatInterval
@@ -1109,7 +1138,9 @@ final class GameScene: SKScene {
         flameCore.xScale = length * 0.55
         flameCore.yScale = height * 0.5
         // Sparks start a little behind the tip of the flame.
-        debris.position = CGPoint(x: flame.position.x - length - 8, y: 0)
+        let tip = length + 8
+        debris.position = CGPoint(x: flame.position.x - tip * cos(flameSwing),
+                                  y: flame.position.y - tip * sin(flameSwing))
         debris.particleSpeed = speedValue * 0.8
         debris.particleSpeedRange = speedValue * 0.2
     }
@@ -1382,7 +1413,7 @@ final class GameScene: SKScene {
         if state == .playing {
             runTime += dt
             speedValue = speed(at: runTime)
-            distance += speedValue * dt / 10
+            distance += speedValue * dt / 20
         }
         let scrollSpeed = state == .crashed ? speedValue * 0.15 : speedValue
 
@@ -1833,23 +1864,16 @@ final class GameScene: SKScene {
 
     private func rebuildWalls() {
         guard let first = segments.first, let last = segments.last else { return }
-        let top = CGMutablePath(), topEdge = CGMutablePath()
-        let bottom = CGMutablePath(), bottomEdge = CGMutablePath()
+        let top = CGMutablePath()
+        let bottom = CGMutablePath()
 
         top.move(to: CGPoint(x: first.x, y: size.height + 60))
         bottom.move(to: CGPoint(x: first.x, y: -60))
-        for (i, s) in segments.enumerated() {
+        for s in segments {
             let t = CGPoint(x: s.x, y: size.height - s.ceilH)
             let b = CGPoint(x: s.x, y: s.floorH)
             top.addLine(to: t)
             bottom.addLine(to: b)
-            if i == 0 {
-                topEdge.move(to: t)
-                bottomEdge.move(to: b)
-            } else {
-                topEdge.addLine(to: t)
-                bottomEdge.addLine(to: b)
-            }
         }
         top.addLine(to: CGPoint(x: last.x, y: size.height + 60))
         bottom.addLine(to: CGPoint(x: last.x, y: -60))
@@ -1858,8 +1882,6 @@ final class GameScene: SKScene {
 
         topWall.path = top
         bottomWall.path = bottom
-        topGlow.path = topEdge
-        bottomGlow.path = bottomEdge
     }
 
     // MARK: - Parallax landscape
@@ -1871,13 +1893,31 @@ final class GameScene: SKScene {
         parallaxLayers.removeAll()
         for drifter in drifters { drifter.node.removeFromParent() }
         drifters.removeAll()
+        backgroundStyle = BackgroundStyle.current
+        for line in speedLines { line.isHidden = backgroundStyle != .classic }
 
         // (speed factor, vertical factor, ridge height, brightness, wave counts)
-        let specs: [(CGFloat, CGFloat, CGFloat, CGFloat, [Int])] = [
-            (0.10, 0.03, 0.34, 0.33, [2, 5, 11]),
-            (0.22, 0.06, 0.28, 0.28, [3, 7, 17]),
-            (0.38, 0.10, 0.22, 0.23, [4, 9, 23])
-        ]
+        let specs: [(CGFloat, CGFloat, CGFloat, CGFloat, [Int])]
+        switch backgroundStyle {
+        case .classic:
+            specs = [
+                (0.10, 0.03, 0.34, 0.33, [2, 5, 11]),
+                (0.22, 0.06, 0.28, 0.28, [3, 7, 17]),
+                (0.38, 0.10, 0.22, 0.23, [4, 9, 23])
+            ]
+        case .calm:
+            // Two layers of low, smooth rolling hills.
+            specs = [
+                (0.08, 0.02, 0.24, 0.30, [1, 2, 3]),
+                (0.16, 0.04, 0.17, 0.24, [2, 3, 5])
+            ]
+        case .nightSky:
+            // Dark, sharp peaks that stand out against the sky like silhouettes.
+            specs = [
+                (0.06, 0.02, 0.36, 0.11, [2, 6, 13, 29]),
+                (0.14, 0.04, 0.26, 0.07, [3, 8, 19, 37])
+            ]
+        }
         for isTop in [true, false] {
             for (index, spec) in specs.enumerated() {
                 let node = SKShapeNode()
@@ -1890,6 +1930,39 @@ final class GameScene: SKScene {
                 parallaxLayers.append(ParallaxLayer(node: node, speedFactor: spec.0,
                                                     verticalFactor: spec.1, brightness: spec.3))
             }
+        }
+
+        if backgroundStyle == .calm { return }
+
+        if backgroundStyle == .nightSky {
+            // A big, soft moon glow low in the sky; it barely moves.
+            let moon = SKSpriteNode(texture: glowTexture, size: CGSize(width: size.height * 1.1, height: size.height * 1.1))
+            moon.color = UIColor(hue: 0.62, saturation: 0.25, brightness: 1, alpha: 1)
+            moon.colorBlendFactor = 1
+            moon.alpha = 0.22
+            moon.blendMode = .add
+            moon.zPosition = -0.95
+            moon.position = CGPoint(x: size.width * 0.7, y: size.height * 0.62)
+            addChild(moon)
+            drifters.append(Drifter(node: moon, speedFactor: 0.01, baseY: moon.position.y, verticalFactor: 0))
+
+            // Tiny stars, very slow, each twinkling on its own rhythm.
+            for _ in 0..<45 {
+                let side = CGFloat.random(in: 1.5...3.5)
+                let star = SKSpriteNode(color: .white, size: CGSize(width: side, height: side))
+                star.alpha = CGFloat.random(in: 0.3...0.8)
+                star.zPosition = -0.8
+                let y = CGFloat.random(in: 0...size.height)
+                star.position = CGPoint(x: CGFloat.random(in: 0...size.width), y: y)
+                star.run(.repeatForever(.sequence([
+                    .fadeAlpha(to: 0.15, duration: Double.random(in: 1.2...3)),
+                    .fadeAlpha(to: 0.8, duration: Double.random(in: 1.2...3))
+                ])))
+                addChild(star)
+                let factor = 0.02 + 0.08 * side / 3.5
+                drifters.append(Drifter(node: star, speedFactor: factor, baseY: y, verticalFactor: factor * 0.3))
+            }
+            return
         }
 
         // Light beams: wide, faint, tilted, and very slow.
@@ -1990,20 +2063,23 @@ final class GameScene: SKScene {
 
     private func updateColors() {
         // Hue moves from cyan to magenta/red as the speed increases.
-        let hue = 0.53 + 0.42 * progress
+        // The calm and night backgrounds keep one steady hue.
+        let hue: CGFloat
+        switch backgroundStyle {
+        case .classic: hue = 0.53 + 0.42 * progress
+        case .calm: hue = 0.55
+        case .nightSky: hue = 0.70
+        }
         let neon = UIColor(hue: hue, saturation: 0.85, brightness: 1, alpha: 1)
         // Open, muted space; the terrain is dark with a lighter edge line.
         let rockEdge = UIColor(hue: hue, saturation: 0.35, brightness: 0.42, alpha: 1)
         let edge = edgeFlash > 0 ? GameScene.blend(rockEdge, .white, edgeFlash) : rockEdge
 
-        backgroundColor = UIColor(hue: hue, saturation: 0.55, brightness: 0.40, alpha: 1)
+        backgroundColor = UIColor(hue: hue, saturation: 0.55, brightness: backgroundStyle == .nightSky ? 0.16 : 0.40, alpha: 1)
         let fill = UIColor(hue: hue, saturation: 0.3, brightness: 0.17, alpha: 1)
         for wall in [topWall, bottomWall] {
             wall.fillColor = fill
             wall.strokeColor = edge
-        }
-        for glow in [topGlow, bottomGlow] {
-            glow.strokeColor = .clear
         }
         for layer in parallaxLayers {
             layer.node.fillColor = UIColor(hue: hue, saturation: 0.55, brightness: layer.brightness, alpha: 1)
@@ -2013,7 +2089,7 @@ final class GameScene: SKScene {
             obstacle.node.fillColor = rockFill
             obstacle.node.strokeColor = edge
         }
-        shipGlow.color = neon
+        shipGlowColor = neon
         if trailConfig.style == .glow { trail.particleColor = neon }
     }
 
@@ -2040,7 +2116,7 @@ final class GameScene: SKScene {
         e.particleScale = 0.35
         e.particleScaleRange = 0.2
         e.particleScaleSpeed = -0.35
-        e.particleColor = shipGlow.color
+        e.particleColor = shipGlowColor
         e.particleColorBlendFactor = 1
         e.particleBlendMode = .add
         e.position = point
@@ -2050,8 +2126,15 @@ final class GameScene: SKScene {
     }
 
     private func updateHUD() {
-        scoreLabel.text = "\(Int(distance)) m"
-        bestLabel.text = "BEST \(best) m"
+        let score = Int(distance)
+        if score != shownScore {
+            shownScore = score
+            scoreLabel.text = "\(score) m"
+        }
+        if best != shownBest {
+            shownBest = best
+            bestLabel.text = "BEST \(best) m"
+        }
     }
 
     // MARK: - Helpers

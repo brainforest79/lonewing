@@ -97,16 +97,6 @@ enum Ship: String, CaseIterable {
     /// Width of the ship in the game, in points (image ships keep their aspect ratio).
     var spriteWidth: CGFloat { 22 }
 
-    /// Where the engine trail starts, relative to the ship center.
-    var trailOffset: CGFloat {
-        switch self {
-        case .dart: return -8
-        case .manta: return -7
-        case .kite, .flatKite: return -9
-        case .stinger: return -8
-        }
-    }
-
     static var selected: Ship {
         get {
             let raw = UserDefaults.standard.string(forKey: "selectedShip") ?? ""
