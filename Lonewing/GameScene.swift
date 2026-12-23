@@ -13,6 +13,7 @@ enum GameMode {
     case normal
     case blackout
     case oneLife
+    case sprint
 }
 
 /// First playable step: a ship flies through an endless neon tunnel.
@@ -63,9 +64,29 @@ final class GameScene: SKScene {
     private let ghostEndFade: CGFloat = 0.4             // seconds to fade out at the end of its path
     private let raceMinWait: TimeInterval = 0.5         // shortest flat lead-in before a race (seconds)
 
+    // Sprint mode: fly sprintDistance meters as fast as possible. Skimming the ground or the ceiling gives a boost.
+    private let sprintDistance: CGFloat = 3000          // meters
+    private let sprintBoostMax: CGFloat = 0.25          // extra speed at full boost (share of the normal speed)
+    private let sprintSkimDistance: CGFloat = 36        // points to the ground/ceiling that count as skimming
+    private let sprintBoostHold: CGFloat = 0.35         // seconds the boost stays active after moving away
+    private let sprintBoostRise: CGFloat = 0.15         // seconds from 0 to 1 while active
+    private let sprintBoostFall: CGFloat = 0.4          // seconds from 1 to 0 when not active
+    private let sprintRockBoost: CGFloat = 0.5         // boost level after hitting a small rock (weaker than skimming)
+    private let sprintRockBoostTime: CGFloat = 0.8      // seconds for that boost to fade to 0
+    private let sprintStreakMax = 3                    // near misses in a row that give the streak boost
+    private let sprintStreakBoost: CGFloat = 0.10       // extra speed (share) while the streak is at its maximum
+    private let sprintStreakRamp: CGFloat = 0.15        // seconds for that extra speed to switch on or off
+    private let sprintStreakMissesAllowed = 1           // rocks that can be passed without a near miss, in a row
+    private let sprintSplitMeters = [500, 1000, 1500, 2000, 2500, 3000]   // run time is noted when passing these
+    private let sprintFinishScroll: CGFloat = 0.3       // scroll speed after the finish (share)
+    private let sprintFinishSlowTime: CGFloat = 0.6     // seconds to slow down to that speed
+    private let sprintRockFadeTime: TimeInterval = 0.3  // rocks fade out at the finish
+    private let sprintResultDelay: TimeInterval = 0.7   // seconds from the finish to the result screen
+    private let sprintSampleSpacing: CGFloat = 16       // largest gap between terrain samples in the room check
+
     // MARK: - State
 
-    private enum State { case ready, playing, crashed }
+    private enum State { case ready, playing, crashed, finished }
     private var state: State = .ready
     private var canRestart = false
 
@@ -92,6 +113,11 @@ final class GameScene: SKScene {
         let node: SKShapeNode
         let radius: CGFloat
         let spin: CGFloat
+        /// Sprint only: the beat on which the rock reaches the ship.
+        var targetBeat: Int? = nil
+        /// Sprint: the smallest clearance to the ship so far, and whether the rock was already counted for the streak.
+        var minClearance: CGFloat = .greatestFiniteMagnitude
+        var judged = false
     }
     private var obstacles: [Obstacle] = []
     private var nextRockBeat = 0   // beat (0...499) on which the next rock reaches the ship
@@ -141,6 +167,22 @@ final class GameScene: SKScene {
     }
 
     private var speedValue: CGFloat = 0
+    /// The speed from `speed(at:)` without the Sprint boost. Colors, terrain and rock sizes use this.
+    private var baseSpeedValue: CGFloat = 0
+    // Sprint boost: 0...1, always 0 in the other modes.
+    private var boost: CGFloat = 0
+    private var boostHold: CGFloat = 0
+    private var skimBoost: CGFloat = 0   // the part from skimming the ground or ceiling
+    // Sprint streak: near misses of rocks in a row. One rock can be passed without a near miss for free.
+    private var streak = 0
+    private var streakMisses = 0         // rocks passed without a near miss since the last near miss
+    private var streakBoost: CGFloat = 0 // 0...1, the extra speed while the streak is at its maximum
+    private var shownStreak = -1
+    private var rockBoost: CGFloat = 0   // the part from hitting a small rock; `boost` is the larger of the two
+    private var finishTimer: CGFloat = 0
+    private var finishedTime = 0   // hundredths of a second
+    /// Sprint: the run time (hundredths of a second) at each of `sprintSplitMeters` passed so far in this run.
+    private var splitTimes: [Int] = []
     private var distance: CGFloat = 0
     private var runTime: CGFloat = 0   // seconds since the run started
     private var lastTime: TimeInterval = 0
@@ -191,13 +233,18 @@ final class GameScene: SKScene {
             }
         }
     }
-    /// The high score and last crash distance of the current mode.
+    // Sprint: the best time in hundredths of a second (0 = no time yet).
+    private var sprintBestTime = 0 {
+        didSet { if sprintBestTime != oldValue { UserDefaults.standard.set(sprintBestTime, forKey: "sprintBestTime") } }
+    }
+    /// The high score and last crash distance of the current mode. Sprint has none (its result is a time).
     private var activeBest: Int {
         get {
             switch mode {
             case .normal: best
             case .blackout: blackoutBest
             case .oneLife: oneLifeBest
+            case .sprint: 0
             }
         }
         set {
@@ -205,6 +252,7 @@ final class GameScene: SKScene {
             case .normal: best = newValue
             case .blackout: blackoutBest = newValue
             case .oneLife: oneLifeBest = newValue
+            case .sprint: break
             }
         }
     }
@@ -214,6 +262,7 @@ final class GameScene: SKScene {
             case .normal: lastCrashDistance
             case .blackout: blackoutLastCrashDistance
             case .oneLife: oneLifeLastCrashDistance
+            case .sprint: 0
             }
         }
         set {
@@ -221,6 +270,7 @@ final class GameScene: SKScene {
             case .normal: lastCrashDistance = newValue
             case .blackout: blackoutLastCrashDistance = newValue
             case .oneLife: oneLifeLastCrashDistance = newValue
+            case .sprint: break
             }
         }
     }
@@ -254,6 +304,10 @@ final class GameScene: SKScene {
     private let recordLine = SKShapeNode()
     private let crashMarker = SKNode()
     private let crashLine = SKShapeNode()
+    private let finishMarker = SKNode()
+    private let finishLine = SKShapeNode()
+    private let finishIndicator = SKNode()
+    private let finishIndicatorLabel = SKLabelNode()
     private let recordIndicator = SKNode()
     private let recordIndicatorLabel = SKLabelNode()
     private let crashIndicator = SKNode()
@@ -322,6 +376,8 @@ final class GameScene: SKScene {
     private var drifters: [Drifter] = []
     private let scoreLabel = SKLabelNode(fontNamed: "Menlo-Bold")
     private let bestLabel = SKLabelNode(fontNamed: "Menlo")
+    private let streakLabel = SKLabelNode(fontNamed: "Menlo-Bold")   // Sprint: near misses in a row
+    private let streakBig = SKLabelNode(fontNamed: "Menlo-Bold")     // the same, large and dimmed in the middle
     private let flash = SKSpriteNode(color: .white, size: .zero)
     private lazy var glowTexture: SKTexture = GameScene.makeGlowTexture()
     private lazy var squareTexture: SKTexture = GameScene.makeSquareTexture()
@@ -353,16 +409,7 @@ final class GameScene: SKScene {
     // Game modes screen (opened from the landing screen)
     private enum ModeKind: CaseIterable {
         // In the order they appear on the screen.
-        case ghost, blackout, oneLife
-
-        /// Small text under the button, if the mode needs a note.
-        var caption: String? {
-            switch self {
-            case .ghost: nil
-            case .blackout: "PULSING LIGHT"
-            case .oneLife: "NO SHIELD"
-            }
-        }
+        case ghost, blackout, oneLife, sprint
     }
     /// Set by the landing screen so it can come back when the modes screen closes.
     var onModesClosed: (() -> Void)?
@@ -370,7 +417,7 @@ final class GameScene: SKScene {
     private let modesBackground = SKSpriteNode(color: .black, size: .zero)
     private let modesTitle = SKLabelNode()
     private let modesCloseBox = SKShapeNode()
-    private var modeCells: [(kind: ModeKind, node: SKNode, label: SKLabelNode)] = []
+    private var modeCells: [(kind: ModeKind, node: SKNode, label: SKLabelNode, caption: SKLabelNode)] = []
     private var isModesOpen = false
 
     // Ship selection screen
@@ -409,6 +456,7 @@ final class GameScene: SKScene {
         blackoutLastCrashDistance = UserDefaults.standard.integer(forKey: "blackoutLastCrashDistance")
         oneLifeBest = UserDefaults.standard.integer(forKey: "oneLifeBestDistance")
         oneLifeLastCrashDistance = UserDefaults.standard.integer(forKey: "oneLifeLastCrashDistance")
+        sprintBestTime = UserDefaults.standard.integer(forKey: "sprintBestTime")
         // The ghost is read from disk one time, here. No usable file means no ghost.
         ghost = GhostStore.load()
         UserDefaults.standard.set(ghost?.distance ?? 0, forKey: "ghostDistance")
@@ -425,6 +473,7 @@ final class GameScene: SKScene {
                 self?.blackoutLastCrashDistance = 0
                 self?.oneLifeBest = 0
                 self?.oneLifeLastCrashDistance = 0
+                self?.sprintBestTime = 0
                 self?.updateHUD()
             }
         }
@@ -549,12 +598,22 @@ final class GameScene: SKScene {
         bestLabel.fontSize = 14
         bestLabel.horizontalAlignmentMode = .right
         bestLabel.alpha = 0.7
-        for label in [scoreLabel, bestLabel] {
+        streakLabel.fontSize = 14
+        streakLabel.horizontalAlignmentMode = .right
+        for label in [scoreLabel, bestLabel, streakLabel] {
             label.fontColor = .white
             label.zPosition = 100
             cam.addChild(label)
             label.isHidden = true   // hidden on the landing screen until the player taps Play
         }
+
+        // Big dimmed "1x" / "2x" / "3x" where the eye is, behind the rocks (3) and the ship (5).
+        streakBig.horizontalAlignmentMode = .center
+        streakBig.verticalAlignmentMode = .center
+        streakBig.alpha = 0.25
+        streakBig.zPosition = 2.5
+        streakBig.isHidden = true
+        cam.addChild(streakBig)
 
         flash.alpha = 0
         flash.zPosition = 90
@@ -581,6 +640,8 @@ final class GameScene: SKScene {
         buildMarker(crashMarker, line: crashLine, color: red, glyph: GameScene.crossPath())
         buildIndicator(recordIndicator, label: recordIndicatorLabel, color: gold, glyph: GameScene.trophyPath())
         buildIndicator(crashIndicator, label: crashIndicatorLabel, color: red, glyph: GameScene.crossPath())
+        buildMarker(finishMarker, line: finishLine, color: .white, glyph: GameScene.flagPath())
+        buildIndicator(finishIndicator, label: finishIndicatorLabel, color: .white, glyph: GameScene.flagPath())
     }
 
     // MARK: - Shield HUD
@@ -656,6 +717,13 @@ final class GameScene: SKScene {
         obstacle.node.removeFromParent()
 
         guard shieldPoints > 0 else { crash(); return }
+        streak = 0   // a hit ends the streak
+        streakMisses = 0
+        // Sprint: a small rock gives a weaker boost than skimming. Large rocks give none.
+        if mode == .sprint && damage == 1 {
+            rockBoost = sprintRockBoost
+            boost = max(boost, rockBoost)
+        }
         shieldPoints = max(0, shieldPoints - damage)
         shieldRegenTimer = 0
         updateShieldDisplay()
@@ -691,6 +759,14 @@ final class GameScene: SKScene {
         let p = CGMutablePath()
         p.move(to: CGPoint(x: -6, y: -6)); p.addLine(to: CGPoint(x: 6, y: 6))
         p.move(to: CGPoint(x: -6, y: 6)); p.addLine(to: CGPoint(x: 6, y: -6))
+        return p
+    }
+
+    /// A small flag on a pole (the finish line of Sprint).
+    private static func flagPath() -> CGPath {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: -4, y: -7)); p.addLine(to: CGPoint(x: -4, y: 7))
+        p.move(to: CGPoint(x: -4, y: 7)); p.addLine(to: CGPoint(x: 7, y: 3)); p.addLine(to: CGPoint(x: -4, y: -1))
         return p
     }
 
@@ -741,10 +817,12 @@ final class GameScene: SKScene {
         addChild(indicator)
     }
 
-    private func updateIndicator(_ indicator: SKNode, label: SKLabelNode, atMeters meters: Int, row: CGFloat) {
+    /// `always`: stay visible until the marker is reached, also while the marker itself is on screen.
+    private func updateIndicator(_ indicator: SKNode, label: SKLabelNode, atMeters meters: Int, row: CGFloat,
+                                 always: Bool = false) {
         let remaining = CGFloat(meters) - distance
         let x = ship.position.x + remaining * metersPerPoint
-        guard state == .playing, meters > 0, remaining > 0, x >= size.width - 30 else {
+        guard state == .playing, meters > 0, remaining > 0, always || x >= size.width - 30 else {
             indicator.isHidden = true
             return
         }
@@ -765,6 +843,7 @@ final class GameScene: SKScene {
         let dashed = path.copy(dashingWithPhase: 0, lengths: [3, 12])
         recordLine.path = dashed
         crashLine.path = dashed
+        finishLine.path = dashed
     }
 
     /// Places a marker at a distance (in meters) in the scrolling tunnel and hides it off screen.
@@ -790,6 +869,11 @@ final class GameScene: SKScene {
 
         updateIndicator(recordIndicator, label: recordIndicatorLabel, atMeters: record, row: 1)
         updateIndicator(crashIndicator, label: crashIndicatorLabel, atMeters: crashMeters, row: -1)
+
+        // Sprint: the finish line, and the meters that remain. Meters 0 hides both in the other modes.
+        let finishMeters = mode == .sprint ? Int(sprintDistance) : 0
+        positionMarker(finishMarker, atMeters: finishMeters)
+        updateIndicator(finishIndicator, label: finishIndicatorLabel, atMeters: finishMeters, row: 0, always: true)
     }
 
     // MARK: - Ship selection
@@ -1132,17 +1216,15 @@ final class GameScene: SKScene {
             label.verticalAlignmentMode = .center
             node.addChild(frame)
             node.addChild(label)
-            if let text = kind.caption {
-                // A short note about the mode, e.g. the warning that the light in Blackout flashes.
-                let caption = SKLabelNode()
-                caption.attributedText = spaced(text, size: 9, weight: .regular)
-                caption.alpha = 0.6
-                caption.verticalAlignmentMode = .top
-                caption.position = CGPoint(x: 0, y: -36)
-                node.addChild(caption)
-            }
+            // A short note about the mode, e.g. the warning that the light in Blackout flashes.
+            // The text is set in layoutModesPanel (empty = no note).
+            let caption = SKLabelNode()
+            caption.alpha = 0.6
+            caption.verticalAlignmentMode = .top
+            caption.position = CGPoint(x: 0, y: -36)
+            node.addChild(caption)
             modesPanel.addChild(node)
-            modeCells.append((kind, node, label))
+            modeCells.append((kind, node, label, caption))
         }
     }
 
@@ -1150,7 +1232,7 @@ final class GameScene: SKScene {
     private func isModeAvailable(_ kind: ModeKind) -> Bool {
         switch kind {
         case .ghost: ghost != nil
-        case .blackout, .oneLife: true
+        case .blackout, .oneLife, .sprint: true
         }
     }
 
@@ -1159,7 +1241,26 @@ final class GameScene: SKScene {
         case .ghost: "RACE GHOST  \(ghost?.distance ?? 0) m"
         case .blackout: "BLACKOUT"
         case .oneLife: "ONE LIFE"
+        case .sprint: "SPRINT"
         }
+    }
+
+    /// Small text under the button, if the mode needs a note.
+    private func caption(of kind: ModeKind) -> String? {
+        switch kind {
+        case .ghost: nil
+        case .blackout: "PULSING LIGHT"
+        case .oneLife: "NO SHIELD"
+        case .sprint:
+            sprintBestTime > 0
+                ? "\(Int(sprintDistance)) M   BEST \(GameScene.formatTime(sprintBestTime)) S"
+                : "\(Int(sprintDistance)) M"
+        }
+    }
+
+    /// Hundredths of a second as "47.82".
+    private static func formatTime(_ hundredths: Int) -> String {
+        String(format: "%d.%02d", hundredths / 100, hundredths % 100)
     }
 
     private func layoutModesPanel() {
@@ -1183,6 +1284,11 @@ final class GameScene: SKScene {
             let row = i / 2
             let inRow = min(2, visible.count - row * 2)
             cell.label.attributedText = spaced(title(of: cell.kind), size: 13, weight: .bold)
+            if let text = caption(of: cell.kind) {
+                cell.caption.attributedText = spaced(text, size: 9, weight: .regular)
+            } else {
+                cell.caption.attributedText = nil
+            }
             cell.node.position = CGPoint(x: (CGFloat(i % 2) - CGFloat(inRow - 1) / 2) * spacing,
                                          y: centerY + (CGFloat(rowCount - 1) / 2 - CGFloat(row)) * rowSpacing)
             cell.node.setScale(min(1, (spacing - 12) / 240))
@@ -1220,6 +1326,7 @@ final class GameScene: SKScene {
                 case .ghost: leaveLanding(ghostRace: true)
                 case .blackout: leaveLanding(mode: .blackout)
                 case .oneLife: leaveLanding(mode: .oneLife)
+                case .sprint: leaveLanding(mode: .sprint)
                 }
                 return
             }
@@ -1510,7 +1617,7 @@ final class GameScene: SKScene {
             flameFlickerTimer = 0.05
             flameFlicker = CGFloat.random(in: 0.85...1.15)
         }
-        var length = (12 + 14 * progress) * flameFlicker
+        var length = (12 + 14 * progress) * flameFlicker * (1 + 0.6 * boost)   // boost: up to 60 percent longer
         // React to steering: the flame lags behind the ship's tilt (it swings against it),
         // and stretches a little while the ship is moving up or down.
         let steer = min(1, abs(shipVelocityY) / (size.height * 1.5))
@@ -1572,6 +1679,9 @@ final class GameScene: SKScene {
         let rightMargin = max(24, (view?.safeAreaInsets.right ?? 0) + 8)
         scoreLabel.position = CGPoint(x: size.width / 2 - rightMargin, y: size.height / 2 - 40)
         bestLabel.position = CGPoint(x: size.width / 2 - rightMargin, y: size.height / 2 - 60)
+        streakLabel.position = CGPoint(x: size.width / 2 - rightMargin, y: size.height / 2 - 82)
+        streakBig.fontSize = min(size.height * 0.26, 110)
+        streakBig.position = CGPoint(x: 0, y: size.height * 0.27)   // high up, not in front of the ship
         shieldHUD.position = CGPoint(x: -size.width / 2 + margin + 34, y: size.height / 2 - 34)
         layoutSettingsPanel()
         layoutShipsPanel()
@@ -1599,6 +1709,8 @@ final class GameScene: SKScene {
         minNewRockCourseX = nil
         ghostShip.isHidden = true
         speedValue = startSpeed * 0.6
+        baseSpeedValue = speedValue
+        resetSprintState()
         distance = 0
         runTime = 0
         shake = 0
@@ -1638,6 +1750,8 @@ final class GameScene: SKScene {
     private func startGame() {
         state = .playing
         speedValue = startSpeed
+        baseSpeedValue = startSpeed
+        resetSprintState()
         distance = 0
         runTime = 0
         resetShield()
@@ -1660,6 +1774,20 @@ final class GameScene: SKScene {
         recNextMeter = 0
         recPrevDistance = distance
         recPrevY = ship.position.y
+    }
+
+    /// Boost and finish values are zero at the start of every run.
+    private func resetSprintState() {
+        boost = 0
+        boostHold = 0
+        skimBoost = 0
+        rockBoost = 0
+        streak = 0
+        streakMisses = 0
+        streakBoost = 0
+        finishTimer = 0
+        finishedTime = 0
+        splitTimes.removeAll()
     }
 
     // MARK: - Ghost race
@@ -1893,11 +2021,19 @@ final class GameScene: SKScene {
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
 
         ghostShip.isHidden = true
+        boost = 0
+        boostHold = 0
+        skimBoost = 0
+        rockBoost = 0
+        streak = 0
+        streakMisses = 0
+        streakBoost = 0
         let score = max(0, Int(distance))   // negative during the lead-in of a ghost race
+        // Sprint has no distance record: its activeBest and activeLastCrash do nothing.
         finishRecording(meters: score)
         activeLastCrash = score
         let previousBest = activeBest
-        let isNewBest = score > previousBest
+        let isNewBest = mode != .sprint && score > previousBest
         if isNewBest { activeBest = score }
         updateHUD()
 
@@ -1906,6 +2042,50 @@ final class GameScene: SKScene {
             SKAction.run { [weak self] in
                 guard let self else { return }
                 self.showGameOver(score: score, previousBest: previousBest, isNewBest: isNewBest)
+                self.canRestart = true
+            }
+        ]))
+    }
+
+    /// Sprint: the ship reached the finish line. The time is worked out from `runTime`, backing up the
+    /// part of this frame that went past the line.
+    private func finishRun() {
+        state = .finished
+        canRestart = false
+        boost = 0
+        boostHold = 0
+        skimBoost = 0
+        rockBoost = 0
+        streak = 0
+        streakMisses = 0
+        streakBoost = 0
+        finishTimer = 0
+        lastTouchY = nil
+        pendingDrag = 0
+        ghostShip.isHidden = true
+
+        let exact = runTime - (distance - sprintDistance) * metersPerPoint / speedValue
+        finishedTime = Int((exact * 100).rounded())
+        let previousBest = sprintBestTime
+        let isNewBest = previousBest == 0 || finishedTime < previousBest
+        if isNewBest { sprintBestTime = finishedTime }
+
+        // Rocks fade out, no new ones come.
+        for obstacle in obstacles {
+            obstacle.node.run(.sequence([.fadeOut(withDuration: sprintRockFadeTime), .removeFromParent()]))
+        }
+        obstacles.removeAll()
+
+        MusicPlayer.shared.stopThrusters()
+        MusicPlayer.shared.menu()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        updateHUD()
+
+        run(SKAction.sequence([
+            SKAction.wait(forDuration: sprintResultDelay),
+            SKAction.run { [weak self] in
+                guard let self, self.state == .finished else { return }
+                self.showFinished(time: self.finishedTime, previousBest: previousBest, isNewBest: isNewBest)
                 self.canRestart = true
             }
         ]))
@@ -1996,21 +2176,44 @@ final class GameScene: SKScene {
         return result
     }
 
-    private func showGameOver(score: Int, previousBest: Int, isNewBest: Bool) {
+    /// Result of a finished Sprint run: the time, and the difference to the best time.
+    private func showFinished(time: Int, previousBest: Int, isNewBest: Bool) {
         let accent = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
-        goScore.attributedText = styled([("\(score) ", .white), ("M", accent)],
+        goScore.attributedText = styled([("\(GameScene.formatTime(time)) ", .white), ("S", accent)],
                                         size: min(size.height * 0.22, 90), weight: .light)
         if isNewBest {
-            goSub.attributedText = styled([("new high score!", accent)], size: 16, weight: .regular)
+            goSub.attributedText = styled([("new best time!", accent)], size: 16, weight: .regular)
         } else {
-            goSub.attributedText = styled([("\(previousBest - score)", .white), ("M", accent),
-                                           (" to your high score!", .white)], size: 16, weight: .regular)
+            goSub.attributedText = styled([(GameScene.formatTime(time - previousBest) + " ", .white), ("S", accent),
+                                           (" from your best time", .white)], size: 16, weight: .regular)
         }
+        presentGameOverPanel()
+    }
+
+    private func presentGameOverPanel() {
         layoutGameOverPanel()
         scoreLabel.isHidden = true
         bestLabel.isHidden = true
         shieldHUD.isHidden = true   // the lobby button takes its place
         gameOverPanel.isHidden = false
+    }
+
+    private func showGameOver(score: Int, previousBest: Int, isNewBest: Bool) {
+        let accent = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+        goScore.attributedText = styled([("\(score) ", .white), ("M", accent)],
+                                        size: min(size.height * 0.22, 90), weight: .light)
+        if mode == .sprint {
+            // No time without a finish: show how far the finish line was.
+            let left = max(0, Int(sprintDistance) - score)
+            goSub.attributedText = styled([("\(left)", .white), ("M", accent),
+                                           (" to the finish", .white)], size: 16, weight: .regular)
+        } else if isNewBest {
+            goSub.attributedText = styled([("new high score!", accent)], size: 16, weight: .regular)
+        } else {
+            goSub.attributedText = styled([("\(previousBest - score)", .white), ("M", accent),
+                                           (" to your high score!", .white)], size: 16, weight: .regular)
+        }
+        presentGameOverPanel()
     }
 
     /// Back to the landing screen (lobby).
@@ -2049,7 +2252,7 @@ final class GameScene: SKScene {
             lastTouchY = touch.location(in: view).y
         case .playing:
             lastTouchY = touch.location(in: view).y
-        case .crashed:
+        case .crashed, .finished:
             guard canRestart else { return }
             if lobbyIcon.frame.insetBy(dx: -16, dy: -16).contains(touch.location(in: cam)) {
                 returnToLobby()
@@ -2097,10 +2300,24 @@ final class GameScene: SKScene {
         if state == .playing {
             if runTime < 0 { step += leadInCorrection(dt: dt) }
             runTime += step
-            speedValue = speed(at: runTime)
+            baseSpeedValue = speed(at: runTime)
+            // Sprint: the boost changes the real speed; baseSpeedValue stays without it.
+            speedValue = baseSpeedValue * (mode == .sprint ? 1 + sprintBoostMax * boost + sprintStreakBoost * streakBoost : 1)
             distance += speedValue * step / 20
+            if mode == .sprint {
+                // Note the exact time at each split, backing up the part of this frame that went past it.
+                while splitTimes.count < sprintSplitMeters.count, distance >= CGFloat(sprintSplitMeters[splitTimes.count]) {
+                    let past = distance - CGFloat(sprintSplitMeters[splitTimes.count])
+                    splitTimes.append(Int(((runTime - past * metersPerPoint / speedValue) * 100).rounded()))
+                }
+                if distance >= sprintDistance { finishRun() }
+            }
         }
-        let scrollSpeed = state == .crashed ? speedValue * 0.15 : speedValue
+        var scrollSpeed = state == .crashed ? speedValue * 0.15 : speedValue
+        if state == .finished {
+            finishTimer += dt
+            scrollSpeed *= 1 - (1 - sprintFinishScroll) * min(1, finishTimer / sprintFinishSlowTime)
+        }
         updateLight(dt: dt)
 
         scrollTunnel(by: scrollSpeed * step)
@@ -2141,7 +2358,7 @@ final class GameScene: SKScene {
     private func updateShip(dt: CGFloat) {
         let oldY = ship.position.y
         switch state {
-        case .ready:
+        case .ready, .finished:
             // Auto pilot: follow the middle of the open space until the player touches.
             let t = terrain(at: ship.position.x)
             let target = (t.floorY + t.ceilY) / 2
@@ -2177,11 +2394,20 @@ final class GameScene: SKScene {
     private func checkCollision(dt: CGFloat) {
         nearMissCooldown = max(0, nearMissCooldown - dt)
         var smallestClearance = CGFloat.greatestFiniteMagnitude
+        var nearestSurface = CGFloat.greatestFiniteMagnitude   // Sprint: ground or ceiling that is really there
         for dx in [-shipRadius, 0, shipRadius * 1.4] {
             let t = terrain(at: ship.position.x + dx)
             let clearance = min(ship.position.y - t.floorY, t.ceilY - ship.position.y) - shipRadius * 0.8
             smallestClearance = min(smallestClearance, clearance)
+            // In open sections they are outside the screen: the screen edge gives no boost.
+            if t.floorY > 0 {
+                nearestSurface = min(nearestSurface, ship.position.y - t.floorY - shipRadius * 0.8)
+            }
+            if t.ceilY < size.height {
+                nearestSurface = min(nearestSurface, t.ceilY - ship.position.y - shipRadius * 0.8)
+            }
         }
+        if mode == .sprint { updateBoost(dt: dt, skimming: nearestSurface < sprintSkimDistance) }
         // Walls kill straight away, no matter how much shield is left.
         if smallestClearance < 0 {
             crash()
@@ -2196,6 +2422,7 @@ final class GameScene: SKScene {
             let clearance = (dx * dx + dy * dy).squareRoot() - obstacle.radius * 0.88 - shipRadius * 0.8
             if clearance < 0 { hitIndex = i; break }
             smallestClearance = min(smallestClearance, clearance)
+            if mode == .sprint { trackStreak(forRockAt: i, clearance: clearance) }
         }
         if let hitIndex {
             hitObstacle(at: hitIndex)
@@ -2220,6 +2447,42 @@ final class GameScene: SKScene {
         }
     }
 
+    /// Sprint streak: remembers how close the rock came, and when it is behind the ship counts it.
+    /// A near miss adds one (up to the maximum). One rock passed without a near miss is free; a second one
+    /// in a row ends the streak. A hit ends it too (see `hitObstacle`).
+    private func trackStreak(forRockAt index: Int, clearance: CGFloat) {
+        obstacles[index].minClearance = min(obstacles[index].minClearance, clearance)
+        guard !obstacles[index].judged, obstacles[index].node.position.x < ship.position.x else { return }
+        obstacles[index].judged = true
+        if obstacles[index].minClearance < nearMissDistance {
+            streak = min(sprintStreakMax, streak + 1)
+            streakMisses = 0
+        } else {
+            streakMisses += 1
+            if streakMisses > sprintStreakMissesAllowed {
+                streak = 0
+                streakMisses = 0
+            }
+        }
+    }
+
+    /// Sprint: the boost rises while skimming (and for `sprintBoostHold` after), then falls back to 0.
+    private func updateBoost(dt: CGFloat, skimming: Bool) {
+        boostHold = skimming ? sprintBoostHold : max(0, boostHold - dt)
+        if skimming || boostHold > 0 {
+            if skimBoost == 0 { UIImpactFeedbackGenerator(style: .light).impactOccurred() }   // a boost starts
+            skimBoost = min(1, skimBoost + dt / sprintBoostRise)
+        } else {
+            skimBoost = max(0, skimBoost - dt / sprintBoostFall)
+        }
+        rockBoost = max(0, rockBoost - sprintRockBoost * dt / sprintRockBoostTime)
+        boost = max(skimBoost, rockBoost)
+        // At the maximum streak a steady extra speed, switched on and off quickly.
+        let streakTarget: CGFloat = streak >= sprintStreakMax ? 1 : 0
+        let streakStep = dt / sprintStreakRamp
+        streakBoost += max(-streakStep, min(streakStep, streakTarget - streakBoost))
+    }
+
     // MARK: - Terrain
 
     /// Speed in points per second, depending only on seconds since the run started:
@@ -2236,8 +2499,17 @@ final class GameScene: SKScene {
         return maxSpeed
     }
 
+    /// How far right of the screen edge the terrain is generated. Sprint needs more: the room check
+    /// for a rock also covers where a boost carries the walls relative to it.
+    private var terrainReach: CGFloat {
+        guard mode == .sprint else { return terrainLookahead }
+        return terrainLookahead + (sprintBoostMax + sprintStreakBoost) * (size.width + rockSpawnOffset) + segmentSpacing
+    }
+
     private var progress: CGFloat {
-        min(1, max(0, (speedValue - startSpeed) / max(maxSpeed - startSpeed, 1)))
+        // Sprint: without the boost, so colors, terrain and rock sizes do not change with each boost.
+        let current = mode == .sprint ? baseSpeedValue : speedValue
+        return min(1, max(0, (current - startSpeed) / max(maxSpeed - startSpeed, 1)))
     }
 
     private func resetTunnel() {
@@ -2250,7 +2522,7 @@ final class GameScene: SKScene {
         ceilBand = (-size.height * 0.08)...(-size.height * 0.08)
         var x = -segmentSpacing
         var previous = Segment(x: x - segmentSpacing, floorH: size.height * 0.08, ceilH: -size.height * 0.08)
-        while x < size.width + terrainLookahead {
+        while x < size.width + terrainReach {
             var s = nextSegment(after: previous)
             s.x = x
             segments.append(s)
@@ -2331,7 +2603,7 @@ final class GameScene: SKScene {
     private func scrollTunnel(by amount: CGFloat) {
         for i in segments.indices { segments[i].x -= amount }
         while segments.count > 2 && segments[1].x < 0 { segments.removeFirst() }
-        while let last = segments.last, last.x < size.width + terrainLookahead {
+        while let last = segments.last, last.x < size.width + terrainReach {
             // A ghost race takes its points from the recorded course first; then the generator continues.
             if let race = activeRace, terrainReplayIndex < race.floorH.count {
                 segments.append(Segment(x: last.x + segmentSpacing, floorH: race.floorH[terrainReplayIndex],
@@ -2404,10 +2676,27 @@ final class GameScene: SKScene {
         // The highest ground and lowest ceiling under the rock.
         var floorTop: CGFloat = 0
         var ceilBottom = size.height
-        for dx in [-radius, -radius / 2, 0, radius / 2, radius] {
-            let t = terrain(at: x + dx)
-            floorTop = max(floorTop, t.floorY)
-            ceilBottom = min(ceilBottom, t.ceilY)
+        if mode == .sprint {
+            // A boost moves the rock to the right in relation to the walls, so check the whole range it
+            // can pass over: samples at most sprintSampleSpacing apart, plus every terrain point in it.
+            let from = x - radius
+            let to = x + radius + (sprintBoostMax + sprintStreakBoost) * (x - ship.position.x) + segmentSpacing
+            let count = max(1, Int(((to - from) / sprintSampleSpacing).rounded(.up)))
+            for i in 0...count {
+                let t = terrain(at: from + (to - from) * CGFloat(i) / CGFloat(count))
+                floorTop = max(floorTop, t.floorY)
+                ceilBottom = min(ceilBottom, t.ceilY)
+            }
+            for s in segments where s.x >= from && s.x <= to {
+                floorTop = max(floorTop, s.floorH)
+                ceilBottom = min(ceilBottom, size.height - s.ceilH)
+            }
+        } else {
+            for dx in [-radius, -radius / 2, 0, radius / 2, radius] {
+                let t = terrain(at: x + dx)
+                floorTop = max(floorTop, t.floorY)
+                ceilBottom = min(ceilBottom, t.ceilY)
+            }
         }
         // Leave at least 90 points free around the rock, so one side is always passable.
         guard ceilBottom - floorTop >= radius * 2 + 90 else { return .noRoom }
@@ -2420,7 +2709,7 @@ final class GameScene: SKScene {
     }
 
     /// Part two: builds the rock's node from given values and adds it at screen position x.
-    private func makeObstacle(_ rock: GhostRun.Rock, atX x: CGFloat) {
+    private func makeObstacle(_ rock: GhostRun.Rock, atX x: CGFloat, targetBeat: Int? = nil) {
         let isLarge = rock.isLarge
         let radius = isLarge ? rock.radius * shieldScale : rock.radius
         let rockPath = GameScene.closedPath(through: rock.outline)
@@ -2454,7 +2743,7 @@ final class GameScene: SKScene {
         node.zPosition = 3
         node.position = CGPoint(x: x, y: rock.y)
         addChild(node)
-        obstacles.append(Obstacle(node: node, radius: radius, spin: rock.spin))
+        obstacles.append(Obstacle(node: node, radius: radius, spin: rock.spin, targetBeat: targetBeat))
     }
 
     /// Ghost race: the recorded rocks come back where and when they were, without a room check.
@@ -2478,7 +2767,21 @@ final class GameScene: SKScene {
 
     private func updateObstacles(scrolled: CGFloat, dt: CGFloat) {
         for obstacle in obstacles {
-            obstacle.node.position.x -= scrolled
+            // Sprint: a rock on its way floats toward the ship at its own speed and arrives on its beat.
+            // The music clock was already updated this frame. After the beat it moves with the tunnel.
+            var remaining: TimeInterval = 0
+            var onBeatPath = false
+            if state == .playing, mode == .sprint, let beat = obstacle.targetBeat {
+                remaining = timeUntilBeat(beat)
+                onBeatPath = !hasBeatPassed(remaining) && remaining + TimeInterval(dt) > 0
+            }
+            if onBeatPath {
+                let shipX = ship.position.x
+                obstacle.node.position.x = shipX + (obstacle.node.position.x - shipX)
+                    * CGFloat(remaining / (remaining + TimeInterval(dt)))
+            } else {
+                obstacle.node.position.x -= scrolled
+            }
             obstacle.node.zRotation += obstacle.spin * dt
             if let warning = obstacle.node.childNode(withName: "warning") {
                 // The "!" sits in front of the rock (towards the ship), upright whatever the rock's
@@ -2544,7 +2847,7 @@ final class GameScene: SKScene {
         var value: CGFloat = 1
         if isBlackout {
             switch state {
-            case .ready:
+            case .ready, .finished:
                 break
             case .playing:
                 let beat = Setting.flashes.isOn ? beatLight() : dimLightLevel
@@ -2680,7 +2983,7 @@ final class GameScene: SKScene {
                 }
                 recording?.rocks.append(rock)
             }
-            makeObstacle(rock, atX: x)
+            makeObstacle(rock, atX: x, targetBeat: mode == .sprint ? nextRockBeat : nil)
             minNewRockCourseX = nil
             nextRockBeat = (nextRockBeat + rockBeatGap()) % beatsPerLoop
         case .noRoom: nextRockBeat = (nextRockBeat + 2) % beatsPerLoop
@@ -2881,7 +3184,7 @@ final class GameScene: SKScene {
             line.alpha = alpha
             // Blackout: above the dark layer (3.5) so the darkness does not dim them, still under the ship.
             line.zPosition = isBlackout ? 3.6 : -1
-            line.size.width = 30 + 90 * progress
+            line.size.width = (30 + 90 * progress) * (1 + boost)   // boost: up to 2 times longer
             if line.position.x < -line.size.width {
                 line.position = CGPoint(x: size.width + CGFloat.random(in: 0...200),
                                         y: CGFloat.random(in: 0...size.height))
@@ -2956,6 +3259,37 @@ final class GameScene: SKScene {
     }
 
     private func updateHUD() {
+        let streakVisible = mode == .sprint && state == .playing
+        streakLabel.isHidden = !streakVisible
+        streakBig.isHidden = !streakVisible || streak == 0
+        if mode == .sprint {
+            if streak != shownStreak {
+                shownStreak = streak
+                streakLabel.text = "NEAR MISS " + String(repeating: "●", count: streak)
+                    + String(repeating: "○", count: sprintStreakMax - streak)
+                let color = streak >= sprintStreakMax ? UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1) : .white
+                streakLabel.fontColor = color
+                if streak > 0 {
+                    streakBig.text = "\(streak)x"
+                    streakBig.fontColor = color
+                    // A short pop each time the number changes.
+                    streakBig.removeAction(forKey: "pop")
+                    streakBig.setScale(1.25)
+                    streakBig.run(.scale(to: 1, duration: 0.2), withKey: "pop")
+                }
+            }
+            // The run time with one decimal, and the best time (0 = none).
+            let tenths = state == .finished ? finishedTime / 10 : max(0, Int(runTime * 10))
+            if tenths != shownScore {
+                shownScore = tenths
+                scoreLabel.text = "\(tenths / 10).\(tenths % 10) s"
+            }
+            if sprintBestTime != shownBest {
+                shownBest = sprintBestTime
+                bestLabel.text = sprintBestTime > 0 ? "BEST \(GameScene.formatTime(sprintBestTime)) s" : "BEST --"
+            }
+            return
+        }
         let score = max(0, Int(distance))
         if score != shownScore {
             shownScore = score
