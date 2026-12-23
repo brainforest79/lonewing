@@ -3,11 +3,15 @@ import SwiftUI
 /// The first screen of the game: title, a play button, settings (top left) and about (top right).
 struct LandingView: View {
     let onPlay: () -> Void
+    /// Starts a race against the best recorded run.
+    let onRaceGhost: () -> Void
     /// Opens the game's settings screen (drawn by the scene).
     let onSettings: () -> Void
 
     @State private var showAbout = false
     @State private var pulse = false
+    /// Distance of the saved ghost in meters (0 = no ghost).
+    @AppStorage("ghostDistance") private var ghostDistance = 0
     #if DEBUG
     @State private var showDebug = false
     #endif
@@ -32,17 +36,13 @@ struct LandingView: View {
                         .foregroundStyle(.white.opacity(0.7))
                 }
 
-                Button(action: onPlay) {
-                    Text("PLAY")
-                        .font(.system(size: 22, weight: .bold, design: .monospaced))
-                        .tracking(6)
-                        .foregroundStyle(neon)
-                        .padding(.horizontal, 56)
-                        .padding(.vertical, 14)
-                        .overlay(Capsule().stroke(neon, lineWidth: 2))
-                        .shadow(color: neon.opacity(pulse ? 0.9 : 0.3), radius: pulse ? 14 : 4)
+                VStack(spacing: 16) {
+                    neonButton("PLAY", size: 22, tracking: 6, horizontal: 56, vertical: 14, action: onPlay)
+                    if ghostDistance > 0 {
+                        neonButton("RACE GHOST  \(ghostDistance) m", size: 14, tracking: 3,
+                                   horizontal: 32, vertical: 9, action: onRaceGhost)
+                    }
                 }
-                .buttonStyle(.plain)
             }
 
             // Corner icons
@@ -78,6 +78,21 @@ struct LandingView: View {
             withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { pulse = true }
         }
         .sheet(isPresented: $showAbout) { AboutSheet() }
+    }
+
+    private func neonButton(_ title: String, size: CGFloat, tracking: CGFloat, horizontal: CGFloat,
+                            vertical: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: size, weight: .bold, design: .monospaced))
+                .tracking(tracking)
+                .foregroundStyle(neon)
+                .padding(.horizontal, horizontal)
+                .padding(.vertical, vertical)
+                .overlay(Capsule().stroke(neon, lineWidth: 2))
+                .shadow(color: neon.opacity(pulse ? 0.9 : 0.3), radius: pulse ? 14 : 4)
+        }
+        .buttonStyle(.plain)
     }
 
     private func cornerButton<Icon: View>(label: String, action: @escaping () -> Void,
@@ -117,6 +132,7 @@ struct LandingView: View {
             Button {
                 UserDefaults.standard.set(0, forKey: "bestDistance")
                 UserDefaults.standard.set(0, forKey: "lastCrashDistance")
+                UserDefaults.standard.set(0, forKey: "ghostDistance")   // the scene also deletes the ghost itself
                 NotificationCenter.default.post(name: .debugResetScore, object: nil)
             } label: {
                 Text("RESET SCORE")
@@ -207,5 +223,5 @@ private struct AboutSheet: View {
 }
 
 #Preview {
-    LandingView(onPlay: {}, onSettings: {})
+    LandingView(onPlay: {}, onRaceGhost: {}, onSettings: {})
 }

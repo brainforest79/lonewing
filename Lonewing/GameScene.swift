@@ -37,6 +37,11 @@ final class GameScene: SKScene {
     private let twoBeatChanceMid: CGFloat = 0.7         // chance of a 2 beat gap until lateProgress (else 4)
     private let twoBeatChanceLate: CGFloat = 0.9        // chance of a 2 beat gap after lateProgress (else 4)
 
+    // Ghost race
+    private let ghostLead: CGFloat = 60                 // the ghost flies this many points in front of the player
+    private let ghostEndFade: CGFloat = 0.4             // seconds to fade out at the end of its path
+    private let raceMinWait: TimeInterval = 0.5         // shortest flat lead-in before a race (seconds)
+
     // MARK: - State
 
     private enum State { case ready, playing, crashed }
@@ -108,6 +113,24 @@ final class GameScene: SKScene {
     private var best = 0 {
         didSet { if best != oldValue { UserDefaults.standard.set(best, forKey: "bestDistance") } }
     }
+    // Ghost race. `ghost` is the best recorded run (loaded once in setUp), `activeRace` is the copy
+    // being raced right now (nil in normal runs) and `recording` is the run being recorded.
+    private var ghost: GhostRun?
+    private var isGhostRace = false
+    private var activeRace: GhostRun?
+    private var recording: GhostRun?
+    private var recNextMeter = 0
+    private var recPrevDistance: CGFloat = 0
+    private var recPrevY: CGFloat = 0
+    private var terrainReplayIndex = 0
+    private var rockReplayIndex = 0
+    private var rocksHandedOver = true
+    private var minNewRockCourseX: CGFloat?   // first new rock after the recorded ones must be beyond this
+    private var raceLeadIn: CGFloat = 0       // seconds of flat lead-in at the start of the race
+    private var ghostEndTimer: CGFloat = 0
+    private var ghostHitIndex = 0
+    private var ghostDeathShown = false
+    private let ghostShip = SKShapeNode()
     #if DEBUG
     private var resetScoreObserver: NSObjectProtocol?
     #endif
@@ -235,12 +258,16 @@ final class GameScene: SKScene {
         view?.isMultipleTouchEnabled = false
         best = UserDefaults.standard.integer(forKey: "bestDistance")
         lastCrashDistance = UserDefaults.standard.integer(forKey: "lastCrashDistance")
+        // The ghost is read from disk one time, here. No usable file means no ghost.
+        ghost = GhostStore.load()
+        UserDefaults.standard.set(ghost?.distance ?? 0, forKey: "ghostDistance")
         #if DEBUG
-        // Debug menu: reset the best score and the last crash marker.
+        // Debug menu: reset the best score, the last crash marker and the ghost.
         resetScoreObserver = NotificationCenter.default.addObserver(
             forName: .debugResetScore, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.clearGhost()
                 self?.best = 0
                 self?.lastCrashDistance = 0
                 self?.updateHUD()
@@ -341,6 +368,15 @@ final class GameScene: SKScene {
         ship.addChild(shield)
         ship.zPosition = 5
         addChild(ship)
+
+        // Ghost ship: see-through outline, just behind the player's ship. No glow, exhaust or collision.
+        ghostShip.strokeColor = UIColor(white: 1, alpha: 0.6)
+        ghostShip.fillColor = UIColor(white: 1, alpha: 0.15)
+        ghostShip.lineWidth = 1.5
+        ghostShip.glowWidth = 0
+        ghostShip.zPosition = 4.5
+        ghostShip.isHidden = true
+        addChild(ghostShip)
 
         // Speed lines behind the walls, so you only see them in the tunnel.
         for _ in 0..<16 {
@@ -451,6 +487,7 @@ final class GameScene: SKScene {
     /// Called when the ship hits a rock: the rock breaks and the shield takes the damage.
     private func hitObstacle(at index: Int) {
         let obstacle = obstacles.remove(at: index)
+        recording?.hits.append(GhostRun.Hit(meter: distance, isLarge: obstacle.radius > largeObstacleRadius))
         let damage = obstacle.radius > largeObstacleRadius ? 2 : 1
         let position = obstacle.node.position
         obstacle.node.removeFromParent()
@@ -1193,8 +1230,15 @@ final class GameScene: SKScene {
     private func resetGame() {
         state = .ready
         canRestart = false
+        // A run that is cut short leaves no ghost behind.
+        recording = nil
+        activeRace = nil
+        rocksHandedOver = true
+        minNewRockCourseX = nil
+        ghostShip.isHidden = true
         speedValue = startSpeed * 0.6
         distance = 0
+        runTime = 0
         shake = 0
         edgeFlash = 0
         lastTouchY = nil
@@ -1219,7 +1263,8 @@ final class GameScene: SKScene {
 
     /// Called when the player taps Play on the landing screen: shows the HUD and starts
     /// the run straight away (no second tap needed), switching to the game music.
-    func leaveLanding() {
+    func leaveLanding(ghostRace: Bool = false) {
+        isGhostRace = ghostRace
         hasLeftLanding = true
         scoreLabel.isHidden = false
         bestLabel.isHidden = false
@@ -1238,6 +1283,229 @@ final class GameScene: SKScene {
         // The game track may only have started playing now: take its position straight away.
         if let track = MusicPlayer.shared.gameTrackTime { musicTime = track }
         nextRockBeat = firstBeat(multipleOf: 4, atLeast: firstRockMinSeconds)
+
+        // Race the ghost only if there is one that was flown on a screen of this size.
+        if isGhostRace, let ghost, ghost.hasSize(of: size) {
+            beginRace(against: ghost)
+        } else {
+            activeRace = nil
+            rocksHandedOver = true
+            startRecording()
+        }
+        recNextMeter = 0
+        recPrevDistance = distance
+        recPrevY = ship.position.y
+    }
+
+    // MARK: - Ghost race
+
+    private var courseOffset: CGFloat { distance * metersPerPoint }
+
+    /// Starts a new recording from the terrain that exists right now.
+    private func startRecording() {
+        let startX = (segments.first?.x ?? 0) - ship.position.x + courseOffset
+        recording = GhostRun(sceneWidth: size.width, sceneHeight: size.height, ship: Ship.selected.rawValue,
+                             distance: 0, terrainStartX: startX,
+                             floorH: segments.map(\.floorH), ceilH: segments.map(\.ceilH),
+                             rocks: [], firstRockTime: nil, flightY: [])
+    }
+
+    /// The shortest wait (at least `raceMinWait`) after which the first recorded rock reaches the ship
+    /// exactly on an even beat. The start of the race is aligned with the song, not the other way around.
+    private func raceLeadInWait(firstRockTime: Double?) -> TimeInterval {
+        guard let firstRockTime else { return raceMinWait }
+        let period = 2 * beatInterval
+        let duration = MusicPlayer.shared.gameTrackDuration
+        var wait = raceMinWait
+        for _ in 0..<4 {
+            var arrival = musicTime + wait + firstRockTime
+            if arrival >= duration { arrival -= duration }   // the beats start again at 0 there
+            let rest = arrival.truncatingRemainder(dividingBy: period)
+            if rest < 1e-9 || period - rest < 1e-9 { break }
+            wait += period - rest
+        }
+        return wait
+    }
+
+    /// Sets up a ghost race: recorded terrain, no rocks yet, a flat lead-in and the ship in the open space.
+    private func beginRace(against run: GhostRun) {
+        activeRace = run
+        let wait = raceLeadInWait(firstRockTime: run.firstRockTime)
+        raceLeadIn = CGFloat(wait)
+        runTime = -raceLeadIn
+        distance = runTime * startSpeed / metersPerPoint
+        ghostEndTimer = 0
+        ghostHitIndex = 0
+        ghostDeathShown = false
+
+        for obstacle in obstacles { obstacle.node.removeFromParent() }
+        obstacles.removeAll()
+        terrainReplayIndex = 0
+        rockReplayIndex = 0
+        rocksHandedOver = false
+        minNewRockCourseX = nil
+
+        // Recorded terrain, shifted by the lead-in. Left of its first point the ground is flat.
+        let shipX = ship.position.x
+        let firstX = run.terrainStartX - courseOffset + shipX
+        segments.removeAll()
+        var flatX = firstX - segmentSpacing
+        var flat: [Segment] = []
+        while true {
+            flat.append(Segment(x: flatX, floorH: run.floorH[0], ceilH: run.ceilH[0]))
+            if flatX <= -segmentSpacing { break }
+            flatX -= segmentSpacing
+        }
+        segments = flat.reversed()
+        var x = firstX
+        while x < size.width + terrainLookahead, terrainReplayIndex < run.floorH.count {
+            segments.append(Segment(x: x, floorH: run.floorH[terrainReplayIndex], ceilH: run.ceilH[terrainReplayIndex]))
+            terrainReplayIndex += 1
+            x += segmentSpacing
+        }
+        if terrainReplayIndex >= run.floorH.count { restartTerrainSection() }
+
+        let t = terrain(at: shipX)
+        ship.position.y = (t.floorY + t.ceilY) / 2
+        shipVelocityY = 0
+        pendingDrag = 0
+
+        // The new recording begins as a copy of the course; only what comes after it is added.
+        var copy = run
+        copy.ship = Ship.selected.rawValue
+        copy.distance = 0
+        copy.flightY = []
+        copy.hits = []
+        recording = copy
+
+        ghostShip.path = (Ship(rawValue: run.ship) ?? .dart).path(scale: 1)
+        ghostShip.alpha = 0
+        ghostShip.isHidden = false
+    }
+
+    /// After the last recorded point the generator takes over and starts a new section.
+    private func restartTerrainSection() {
+        sectionLeft = 0
+        floorRun = 0
+        ceilRun = 0
+    }
+
+    /// Adds the ship's y for every full meter that distance has passed (interpolated inside a frame).
+    private func recordFlight() {
+        guard state == .playing, recording != nil else { return }
+        let y = ship.position.y
+        let reached = Int(distance.rounded(.down))
+        while recNextMeter <= reached {
+            let span = distance - recPrevDistance
+            let t = span > 0 ? min(1, max(0, (CGFloat(recNextMeter) - recPrevDistance) / span)) : 1
+            recording?.flightY.append(recPrevY + (y - recPrevY) * t)
+            recNextMeter += 1
+        }
+        recPrevDistance = distance
+        recPrevY = y
+    }
+
+    /// Ends the recording at a crash. It becomes the ghost if there is none, if the old ghost was
+    /// flown on another screen size, or if this run went further.
+    private func finishRecording(meters: Int) {
+        guard var run = recording else { return }
+        recording = nil
+        guard meters > 0 else { return }
+        if let old = ghost, old.hasSize(of: size), meters <= old.distance { return }
+        run.distance = meters
+        ghost = run
+        UserDefaults.standard.set(meters, forKey: "ghostDistance")
+        GhostStore.save(run)
+    }
+
+    /// Deletes the ghost in memory, its file and its distance.
+    private func clearGhost() {
+        ghost = nil
+        activeRace = nil
+        UserDefaults.standard.set(0, forKey: "ghostDistance")
+        GhostStore.delete()
+    }
+
+    /// A see-through burst (expanding ring plus sparks) where the ghost hit a rock or died.
+    private func showGhostBurst(at point: CGPoint, size scale: CGFloat, color: UIColor) {
+        let ring = SKShapeNode(circleOfRadius: 14)
+        ring.strokeColor = color.withAlphaComponent(0.8)
+        ring.fillColor = .clear
+        ring.lineWidth = 2
+        ring.position = point
+        ring.zPosition = 6
+        addChild(ring)
+        ring.run(.sequence([
+            .group([.scale(to: 1 + 2.5 * scale, duration: 0.5), .fadeOut(withDuration: 0.5)]),
+            .removeFromParent()
+        ]))
+        guard Setting.particles.isOn else { return }
+        let e = SKEmitterNode()
+        e.particleTexture = glowTexture
+        e.particleBirthRate = 3000
+        e.numParticlesToEmit = Int(50 * scale)
+        e.particleLifetime = 0.7
+        e.particleLifetimeRange = 0.3
+        e.emissionAngleRange = .pi * 2
+        e.particleSpeed = 160 * scale
+        e.particleSpeedRange = 100
+        e.particleAlpha = 0.6
+        e.particleAlphaSpeed = -0.9
+        e.particleScale = 0.25
+        e.particleScaleSpeed = -0.25
+        e.particleColor = color
+        e.particleColorBlendFactor = 1
+        e.particleBlendMode = .add
+        e.position = point
+        e.zPosition = 6
+        addChild(e)
+        e.run(.sequence([.wait(forDuration: 1.2), .removeFromParent()]))
+    }
+
+    /// Positions the ghost ship: it flies `ghostLead` points ahead of the player along its recorded path,
+    /// and stays behind (scrolling away with the tunnel) when the path ends.
+    private func updateGhostShip(dt: CGFloat) {
+        guard state == .playing, let race = activeRace, !race.flightY.isEmpty else {
+            ghostShip.isHidden = true
+            return
+        }
+        let lastMeter = CGFloat(race.flightY.count - 1)
+        let meter = distance + ghostLead / metersPerPoint
+        let reachedEnd = meter >= lastMeter
+
+        var alpha: CGFloat = raceLeadIn > 0 ? min(1, max(0, (runTime + raceLeadIn) / raceLeadIn)) : 1
+        var x = ship.position.x + ghostLead
+        // Show every rock the ghost hit when it gets there, and show when it dies.
+        let ghostPosition = CGPoint(x: ship.position.x + ghostLead, y: race.flightY(atMeter: meter))
+        while ghostHitIndex < race.hits.count, race.hits[ghostHitIndex].meter <= meter {
+            showGhostBurst(at: ghostPosition, size: race.hits[ghostHitIndex].isLarge ? 1.6 : 1,
+                           color: UIColor(white: 1, alpha: 1))
+            ghostHitIndex += 1
+        }
+        if reachedEnd {
+            if !ghostDeathShown {
+                ghostDeathShown = true
+                showGhostBurst(at: CGPoint(x: ship.position.x + ghostLead, y: race.flightY(atMeter: lastMeter)),
+                               size: 2.4, color: UIColor(red: 1, green: 0.35, blue: 0.35, alpha: 1))
+            }
+            x = ship.position.x + (lastMeter - distance) * metersPerPoint
+            ghostEndTimer += dt
+            alpha *= max(0, 1 - ghostEndTimer / ghostEndFade)
+        }
+        ghostShip.isHidden = alpha <= 0 || x < -60
+        guard !ghostShip.isHidden else { return }
+        ghostShip.alpha = alpha
+
+        // Tilt like the player's ship does: from the slope of the path 2 m before to 2 m after.
+        let before = min(max(meter - 2, 0), lastMeter)
+        let after = min(max(meter + 2, 0), lastMeter)
+        var angle: CGFloat = 0
+        if after > before {
+            angle = atan2(race.flightY(atMeter: after) - race.flightY(atMeter: before),
+                          (after - before) * metersPerPoint)
+        }
+        ghostShip.position = CGPoint(x: x, y: race.flightY(atMeter: meter))
+        ghostShip.zRotation = angle * 0.8
     }
 
     private func crash() {
@@ -1259,7 +1527,9 @@ final class GameScene: SKScene {
         if Setting.particles.isOn { spawnExplosion(at: ship.position) }
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
 
-        let score = Int(distance)
+        ghostShip.isHidden = true
+        let score = max(0, Int(distance))   // negative during the lead-in of a ghost race
+        finishRecording(meters: score)
         lastCrashDistance = score
         let previousBest = best
         let isNewBest = score > best
@@ -1349,6 +1619,7 @@ final class GameScene: SKScene {
     /// Back to the landing screen (lobby).
     private func returnToLobby() {
         hasLeftLanding = false
+        isGhostRace = false
         resetGame()
         MusicPlayer.shared.lobby()
         onReturnToLobby?()
@@ -1410,18 +1681,24 @@ final class GameScene: SKScene {
         lastTime = currentTime
 
         updateMusicClock(dt: dt)
+        // `step` is dt, except during the lead-in of a ghost race, where it is nudged a little so that
+        // the first rock lands on the beat. Distance and scrolling use the same step.
+        var step = dt
         if state == .playing {
-            runTime += dt
+            if runTime < 0 { step += leadInCorrection(dt: dt) }
+            runTime += step
             speedValue = speed(at: runTime)
-            distance += speedValue * dt / 20
+            distance += speedValue * step / 20
         }
         let scrollSpeed = state == .crashed ? speedValue * 0.15 : speedValue
 
-        scrollTunnel(by: scrollSpeed * dt)
+        scrollTunnel(by: scrollSpeed * step)
         updateShip(dt: dt)
+        recordFlight()
+        updateGhostShip(dt: dt)
         updateSpeedLines(speed: scrollSpeed, dt: dt)
-        updateParallax(scrolled: scrollSpeed * dt)
-        updateObstacles(scrolled: scrollSpeed * dt, dt: dt)
+        updateParallax(scrolled: scrollSpeed * step)
+        updateObstacles(scrolled: scrollSpeed * step, dt: dt)
         updateColors()
         updateCamera(dt: dt)
         rebuildWalls()
@@ -1432,6 +1709,22 @@ final class GameScene: SKScene {
             checkCollision(dt: dt)
             updateHUD()
         }
+    }
+
+    /// Lead-in of a ghost race (runTime < 0): how far the first recorded rock is from an even beat when it
+    /// arrives (-period/2 ... period/2), turned into a small change of the step: at most 25 percent of dt.
+    /// The audio position can be a bit off right after the track starts, so this is checked on every frame.
+    private func leadInCorrection(dt: CGFloat) -> CGFloat {
+        guard let first = activeRace?.firstRockTime else { return 0 }
+        let period = 2 * beatInterval
+        var arrival = musicTime - TimeInterval(runTime) + first
+        if arrival >= MusicPlayer.shared.gameTrackDuration { arrival -= MusicPlayer.shared.gameTrackDuration }
+        var error = arrival.truncatingRemainder(dividingBy: period)
+        if error > period / 2 { error -= period }
+        if error < -period / 2 { error += period }
+        // Late arrival: the run clock must go a little faster, and the other way around.
+        let limit = 0.25 * dt
+        return max(-limit, min(limit, CGFloat(error)))
     }
 
     private func updateShip(dt: CGFloat) {
@@ -1628,7 +1921,20 @@ final class GameScene: SKScene {
         for i in segments.indices { segments[i].x -= amount }
         while segments.count > 2 && segments[1].x < 0 { segments.removeFirst() }
         while let last = segments.last, last.x < size.width + terrainLookahead {
-            segments.append(nextSegment(after: last))
+            // A ghost race takes its points from the recorded course first; then the generator continues.
+            if let race = activeRace, terrainReplayIndex < race.floorH.count {
+                segments.append(Segment(x: last.x + segmentSpacing, floorH: race.floorH[terrainReplayIndex],
+                                        ceilH: race.ceilH[terrainReplayIndex]))
+                terrainReplayIndex += 1
+                if terrainReplayIndex >= race.floorH.count { restartTerrainSection() }
+            } else {
+                let next = nextSegment(after: last)
+                segments.append(next)
+                if state == .playing {
+                    recording?.floorH.append(next.floorH)
+                    recording?.ceilH.append(next.ceilH)
+                }
+            }
         }
     }
 
@@ -1652,27 +1958,32 @@ final class GameScene: SKScene {
 
     // MARK: - Obstacles
 
-    /// A rock outline with sharp corners (mitered joins are applied where the rock is drawn).
-    private static func asteroidPath(radius: CGFloat) -> CGPath {
+    /// Outline points of a rock (sharp corners; mitered joins are applied where the rock is drawn).
+    private static func asteroidOutline(radius: CGFloat) -> [CGPoint] {
         let count = Int.random(in: 7...9)
-        let path = CGMutablePath()
-        for i in 0..<count {
+        return (0..<count).map { i in
             let angle = 2 * CGFloat.pi * CGFloat(i) / CGFloat(count) + CGFloat.random(in: -0.2...0.2)
             let r = radius * CGFloat.random(in: 0.7...1.1)
-            let p = CGPoint(x: cos(angle) * r, y: sin(angle) * r)
-            if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+            return CGPoint(x: cos(angle) * r, y: sin(angle) * r)
         }
+    }
+
+    private static func closedPath(through points: [CGPoint]) -> CGPath {
+        let path = CGMutablePath()
+        path.addLines(between: points)
         path.closeSubpath()
         return path
     }
 
-    /// Adds a rock just off the right edge, only where there is room to fly past it.
-    private enum SpawnResult { case spawned, noRoom, onScreen }
+    /// Part one of adding a rock: pick the random values (and check there is room) for a rock just
+    /// off the right edge. Nothing is added to the scene here.
+    private enum SpawnPlan { case rock(GhostRun.Rock), noRoom, onScreen }
 
-    private func spawnObstacle(atX x: CGFloat) -> SpawnResult {
+    private let shieldScale: CGFloat = 1.25
+
+    private func planObstacle(atX x: CGFloat) -> SpawnPlan {
         // Large rocks are rare, big and wrapped in a shield; small rocks are small.
         let isLarge = CGFloat.random(in: 0..<1) < 0.12
-        let shieldScale: CGFloat = 1.25
         let rockRadius = isLarge ? CGFloat.random(in: 50...(58 + 14 * progress)) : CGFloat.random(in: 16...(22 + 8 * progress))
         // The shield counts as part of a large rock for room and collisions.
         let radius = isLarge ? rockRadius * shieldScale : rockRadius
@@ -1690,7 +2001,18 @@ final class GameScene: SKScene {
         // Leave at least 90 points free around the rock, so one side is always passable.
         guard ceilBottom - floorTop >= radius * 2 + 90 else { return .noRoom }
 
-        let rockPath = GameScene.asteroidPath(radius: rockRadius)
+        let outline = GameScene.asteroidOutline(radius: rockRadius)
+        let y = CGFloat.random(in: (floorTop + radius + 10)...(ceilBottom - radius - 10))
+        let spin = CGFloat.random(in: -0.6...0.6)
+        return .rock(GhostRun.Rock(courseX: x - ship.position.x + courseOffset, y: y, radius: rockRadius,
+                                   isLarge: isLarge, spin: spin, outline: outline))
+    }
+
+    /// Part two: builds the rock's node from given values and adds it at screen position x.
+    private func makeObstacle(_ rock: GhostRun.Rock, atX x: CGFloat) {
+        let isLarge = rock.isLarge
+        let radius = isLarge ? rock.radius * shieldScale : rock.radius
+        let rockPath = GameScene.closedPath(through: rock.outline)
         let node = SKShapeNode(path: rockPath)
         node.lineWidth = 3
         node.lineJoin = .miter
@@ -1719,10 +2041,28 @@ final class GameScene: SKScene {
             node.addChild(warning)
         }
         node.zPosition = 3
-        node.position = CGPoint(x: x, y: CGFloat.random(in: (floorTop + radius + 10)...(ceilBottom - radius - 10)))
+        node.position = CGPoint(x: x, y: rock.y)
         addChild(node)
-        obstacles.append(Obstacle(node: node, radius: radius, spin: CGFloat.random(in: -0.6...0.6)))
-        return .spawned
+        obstacles.append(Obstacle(node: node, radius: radius, spin: rock.spin))
+    }
+
+    /// Ghost race: the recorded rocks come back where and when they were, without a room check.
+    /// When none are left, the beat planner takes over again.
+    private func replayRecordedRocks() {
+        guard let race = activeRace else { rocksHandedOver = true; return }
+        let spawnDistance = size.width + rockSpawnOffset - ship.position.x
+        while rockReplayIndex < race.rocks.count {
+            let rock = race.rocks[rockReplayIndex]
+            guard rock.courseX - courseOffset <= spawnDistance else { return }
+            makeObstacle(rock, atX: ship.position.x + rock.courseX - courseOffset)
+            rockReplayIndex += 1
+        }
+        // All recorded rocks are out: plan the next ones from the even beat at or just before the music
+        // position, and keep the first new rock at least one beat interval behind the last recorded one.
+        rocksHandedOver = true
+        minNewRockCourseX = race.rocks.last.map { $0.courseX + CGFloat(beatInterval) * speedValue }
+        nextRockBeat = min(beatsPerLoop - 2, Int(musicTime / beatInterval) / 2 * 2)
+        skipToReachableBeat(spawnDistance: spawnDistance)
     }
 
     private func updateObstacles(scrolled: CGFloat, dt: CGFloat) {
@@ -1747,7 +2087,9 @@ final class GameScene: SKScene {
             return true
         }
         // Spawn after the existing rocks moved, so a new rock is exactly where the beat plan put it.
-        if state == .playing { spawnRockOnBeat() }
+        if state == .playing {
+            if rocksHandedOver { spawnRockOnBeat() } else { replayRecordedRocks() }
+        }
     }
 
     // MARK: - Music clock and beats
@@ -1802,7 +2144,8 @@ final class GameScene: SKScene {
     /// Distance in points that the tunnel scrolls from the start of the run until `time` seconds in
     /// (the area under `speed(at:)`, using the same breakpoints).
     private func distanceScrolled(upTo time: CGFloat) -> CGFloat {
-        guard time > 0 else { return 0 }
+        // Before the start (lead-in of a ghost race) the speed is startSpeed.
+        guard time > 0 else { return startSpeed * time }
         let rise1 = midSpeed - startSpeed
         let rise2 = maxSpeed - midSpeed
         let t1 = min(time, midSpeedTime)
@@ -1835,7 +2178,10 @@ final class GameScene: SKScene {
         for _ in 0..<(beatsPerLoop / 2) {
             beat = (beat + 2) % beatsPerLoop
             let time = timeUntilBeat(beat)
-            if !hasBeatPassed(time), distanceScrolled(over: time) > spawnDistance {
+            let scrolled = distanceScrolled(over: time)
+            if !hasBeatPassed(time), scrolled > spawnDistance {
+                // After a ghost race's recorded rocks: stay clear of the last one.
+                if let minimum = minNewRockCourseX, courseOffset + scrolled < minimum { continue }
                 nextRockBeat = beat
                 return
             }
@@ -1855,8 +2201,18 @@ final class GameScene: SKScene {
         let rockDistance = distanceScrolled(over: time)
         guard rockDistance <= spawnDistance else { return }
 
-        switch spawnObstacle(atX: ship.position.x + rockDistance) {
-        case .spawned: nextRockBeat = (nextRockBeat + rockBeatGap()) % beatsPerLoop
+        let x = ship.position.x + rockDistance
+        switch planObstacle(atX: x) {
+        case .rock(let rock):
+            if recording != nil {
+                if recording?.firstRockTime == nil, recording?.rocks.isEmpty == true {
+                    recording?.firstRockTime = Double(runTime) + time
+                }
+                recording?.rocks.append(rock)
+            }
+            makeObstacle(rock, atX: x)
+            minNewRockCourseX = nil
+            nextRockBeat = (nextRockBeat + rockBeatGap()) % beatsPerLoop
         case .noRoom: nextRockBeat = (nextRockBeat + 2) % beatsPerLoop
         case .onScreen: skipToReachableBeat(spawnDistance: spawnDistance)
         }
@@ -2126,7 +2482,7 @@ final class GameScene: SKScene {
     }
 
     private func updateHUD() {
-        let score = Int(distance)
+        let score = max(0, Int(distance))
         if score != shownScore {
             shownScore = score
             scoreLabel.text = "\(score) m"
