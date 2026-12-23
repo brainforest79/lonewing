@@ -128,6 +128,7 @@ struct LandingView: View {
                 UserDefaults.standard.set(0, forKey: "blackoutLastCrashDistance")
                 UserDefaults.standard.set(0, forKey: "oneLifeBestDistance")
                 UserDefaults.standard.set(0, forKey: "oneLifeLastCrashDistance")
+                UserDefaults.standard.set(0, forKey: "sprintBestTime")
                 UserDefaults.standard.set(0, forKey: "ghostDistance")   // the scene also deletes the ghost itself
                 NotificationCenter.default.post(name: .debugResetScore, object: nil)
             } label: {
