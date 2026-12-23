@@ -1,0 +1,1525 @@
+import SpriteKit
+import UIKit
+
+/// First playable step: a ship flies through an endless neon tunnel.
+/// Drag up and down anywhere on the screen to steer. Speed increases all the time.
+final class GameScene: SKScene {
+
+    // MARK: - Tuning (change these values to test the feel)
+
+    private let segmentSpacing: CGFloat = 32      // distance between tunnel points
+    private let startSpeed: CGFloat = 320         // points per second
+    private let maxSpeed: CGFloat = 1200
+    private let acceleration: CGFloat = 14        // speed added per second
+    private let dragSensitivity: CGFloat = 1.6    // 1.0 = ship follows finger exactly
+    private let shipRadius: CGFloat = 8
+    private let nearMissDistance: CGFloat = 14
+
+    // MARK: - State
+
+    private enum State { case ready, playing, crashed }
+    private var state: State = .ready
+    private var canRestart = false
+
+    /// One point of the terrain: how high the ground reaches up from the bottom edge,
+    /// and how far the ceiling hangs down from the top edge.
+    private struct Segment {
+        var x: CGFloat
+        var floorH: CGFloat
+        var ceilH: CGFloat
+    }
+    private var segments: [Segment] = []
+    // The terrain is made of straight slopes that change direction now and then (zigzags).
+    private var floorSlope: CGFloat = 0
+    private var floorRun = 0
+    private var ceilSlope: CGFloat = 0
+    private var ceilRun = 0
+    // Terrain comes in sections: each has its own height range for the ground and ceiling.
+    private var sectionLeft = 0
+    private var floorBand: ClosedRange<CGFloat> = 0...0
+    private var ceilBand: ClosedRange<CGFloat> = 0...0
+
+    // Floating rocks in the open space between ground and ceiling.
+    private struct Obstacle {
+        let node: SKShapeNode
+        let radius: CGFloat
+        let spin: CGFloat
+    }
+    private var obstacles: [Obstacle] = []
+    private var obstacleTimer: CGFloat = 1.5
+
+    // Shield / life: two points. Small rock = 1, large rock = 2, walls = instant death.
+    private let maxShield = 2
+    private let largeObstacleRadius: CGFloat = 34
+    private let shieldRegenInterval: CGFloat = 5   // seconds per regained point
+    private var shieldPoints = 2
+    private var shieldRegenTimer: CGFloat = 0
+    private let shieldHUD = SKNode()
+    private let shieldHUDFrame = SKShapeNode()
+    private var shieldHUDBlocks: [SKShapeNode] = []
+    private let shieldHUDDead = SKShapeNode()
+
+    private var speedValue: CGFloat = 0
+    private var distance: CGFloat = 0
+    private var lastTime: TimeInterval = 0
+    private var lastTouchY: CGFloat?
+    private var pendingDrag: CGFloat = 0
+    private var shipVelocityY: CGFloat = 0
+    private var shake: CGFloat = 0
+    private var edgeFlash: CGFloat = 0
+    private var nearMissCooldown: CGFloat = 0
+    private var isSetUp = false
+    private var hasLeftLanding = false
+
+    // Game over screen (drawn on the camera)
+    private let gameOverPanel = SKNode()
+    private let goScore = SKLabelNode()
+    private let goSub = SKLabelNode()
+    private let goRetry = SKLabelNode()
+    private let lobbyIcon = SKShapeNode()
+    /// Set by the app so the landing screen can be shown again.
+    var onReturnToLobby: (() -> Void)?
+
+    private var best: Int {
+        get { UserDefaults.standard.integer(forKey: "bestDistance") }
+        set { UserDefaults.standard.set(newValue, forKey: "bestDistance") }
+    }
+
+    // Markers in the tunnel: the high score (trophy) and where the last run ended (cross).
+    private let recordMarker = SKNode()
+    private let recordLine = SKShapeNode()
+    private let crashMarker = SKNode()
+    private let crashLine = SKShapeNode()
+    private let recordIndicator = SKNode()
+    private let recordIndicatorLabel = SKLabelNode()
+    private let crashIndicator = SKNode()
+    private let crashIndicatorLabel = SKLabelNode()
+    private let metersPerPoint: CGFloat = 10   // matches `distance += speed * dt / 10`
+
+    private var lastCrashDistance: Int {
+        get { UserDefaults.standard.integer(forKey: "lastCrashDistance") }
+        set { UserDefaults.standard.set(newValue, forKey: "lastCrashDistance") }
+    }
+
+    // MARK: - Nodes
+
+    private let topWall = SKShapeNode()
+    private let bottomWall = SKShapeNode()
+    private let topGlow = SKShapeNode()
+    private let bottomGlow = SKShapeNode()
+    private let ship = SKNode()
+    private let shipBody = SKShapeNode()
+    private let shipGlow = SKSpriteNode()
+    /// Translucent hexagon drawn around the ship.
+    private let shield = SKShapeNode()
+    private let trail = SKEmitterNode()
+    private let cam = SKCameraNode()
+    private var speedLines: [SKSpriteNode] = []
+
+    // Parallax: faded distant ridges behind the terrain, plus drifting squares and light beams.
+    private struct ParallaxLayer {
+        let node: SKShapeNode
+        let speedFactor: CGFloat      // fraction of the scroll speed
+        let verticalFactor: CGFloat   // how much the layer follows the ship's height
+        let brightness: CGFloat
+        var offset: CGFloat = 0
+    }
+    private var parallaxLayers: [ParallaxLayer] = []
+
+    private struct Drifter {
+        let node: SKSpriteNode
+        let speedFactor: CGFloat
+        let baseY: CGFloat
+        let verticalFactor: CGFloat
+    }
+    private var drifters: [Drifter] = []
+    private let scoreLabel = SKLabelNode(fontNamed: "Menlo-Bold")
+    private let bestLabel = SKLabelNode(fontNamed: "Menlo")
+    private let flash = SKSpriteNode(color: .white, size: .zero)
+    private lazy var glowTexture: SKTexture = GameScene.makeGlowTexture()
+
+    // Settings screen (drawn on the camera, above everything else)
+    private let settingsPanel = SKNode()
+    private let settingsBackground = SKSpriteNode(color: .black, size: .zero)
+    private let settingsTitle = SKLabelNode()
+    private let closeBox = SKShapeNode()
+    private let shipsIcon = SKShapeNode()
+    /// Set by the landing screen so it can come back when settings closes.
+    var onSettingsClosed: (() -> Void)?
+    private var toggleCells: [(setting: Setting, node: SKNode, fill: SKShapeNode)] = []
+    private var isSettingsOpen = false
+
+    // Ship selection screen
+    private let shipSprite = SKSpriteNode()
+    private let shipsPanel = SKNode()
+    private let shipsBackground = SKSpriteNode(color: .black, size: .zero)
+    private let shipsTitle = SKLabelNode()
+    private let shipsCloseBox = SKShapeNode()
+    private var shipCells: [(ship: Ship, node: SKNode, frame: SKShapeNode)] = []
+    private var isShipsOpen = false
+
+    // MARK: - Life cycle
+
+    override func didMove(to view: SKView) {
+        if !isSetUp {
+            setUp()
+            isSetUp = true
+        }
+        layout()
+        resetGame()
+    }
+
+    override func didChangeSize(_ oldSize: CGSize) {
+        super.didChangeSize(oldSize)
+        guard isSetUp, size.width > 1 else { return }
+        layout()
+        resetGame()
+    }
+
+    private func setUp() {
+        anchorPoint = .zero
+        view?.isMultipleTouchEnabled = false
+
+        addChild(cam)
+        camera = cam
+
+        // Ground and ceiling: a dark filled shape with a thick edge line.
+        for wall in [topWall, bottomWall] {
+            wall.lineWidth = 6
+            wall.lineJoin = .round
+            wall.zPosition = 1
+            addChild(wall)
+        }
+        for glow in [topGlow, bottomGlow] {
+            glow.fillColor = .clear
+            glow.lineWidth = 12
+            glow.lineJoin = .round
+            glow.blendMode = .add
+            glow.zPosition = 2
+            addChild(glow)
+        }
+
+        // Ship: a flat white triangle with a glow behind it.
+        shipBody.path = GameScene.dartPath(scale: 1)
+        shipBody.fillColor = .white
+        shipBody.strokeColor = .clear
+
+        shipGlow.texture = glowTexture
+        shipGlow.size = CGSize(width: 70, height: 70)
+        shipGlow.blendMode = .add
+        shipGlow.colorBlendFactor = 1
+        shipGlow.alpha = 0.7
+
+        // Trail particles stay in the scene, so vertical moves leave a curve.
+        trail.particleTexture = glowTexture
+        trail.particleBirthRate = 240
+        trail.particleLifetime = 0.45
+        trail.particleLifetimeRange = 0.15
+        trail.emissionAngle = .pi
+        trail.particlePositionRange = CGVector(dx: 0, dy: 3)
+        trail.particleAlpha = 0.8
+        trail.particleAlphaSpeed = -1.8
+        trail.particleScale = 0.32
+        trail.particleScaleSpeed = -0.6
+        trail.particleColorBlendFactor = 1
+        trail.particleBlendMode = .add
+        trail.position = CGPoint(x: -8, y: 0)
+        trail.targetNode = self
+
+        ship.addChild(trail)
+        ship.addChild(shipGlow)
+        ship.addChild(shipBody)
+        ship.addChild(shipSprite)
+
+        // Shield: a soft, pale hexagon with a faint fill, on top of the ship.
+        shield.strokeColor = UIColor(white: 1, alpha: 0.55)
+        shield.fillColor = UIColor(white: 1, alpha: 0.12)
+        shield.lineWidth = 2
+        shield.lineJoin = .round
+        shield.zPosition = 1
+        ship.addChild(shield)
+        ship.zPosition = 5
+        addChild(ship)
+
+        // Speed lines behind the walls, so you only see them in the tunnel.
+        for _ in 0..<16 {
+            let line = SKSpriteNode(color: .white, size: CGSize(width: 50, height: 1.5))
+            line.zPosition = -1
+            line.blendMode = .add
+            line.userData = ["factor": CGFloat.random(in: 1.2...2.2)]
+            addChild(line)
+            speedLines.append(line)
+        }
+
+        // HUD on the camera, so it does not move with the shake.
+        scoreLabel.fontSize = 22
+        scoreLabel.horizontalAlignmentMode = .right
+        bestLabel.fontSize = 14
+        bestLabel.horizontalAlignmentMode = .right
+        bestLabel.alpha = 0.7
+        for label in [scoreLabel, bestLabel] {
+            label.fontColor = .white
+            label.zPosition = 100
+            cam.addChild(label)
+            label.isHidden = true   // hidden on the landing screen until the player taps Play
+        }
+
+        flash.alpha = 0
+        flash.zPosition = 90
+        flash.blendMode = .add
+        cam.addChild(flash)
+
+        buildShieldHUD()
+        buildSettingsPanel()
+        buildShipsPanel()
+        buildGameOverPanel()
+        applyShip()
+
+        let gold = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+        let red = UIColor(red: 1, green: 0.35, blue: 0.35, alpha: 1)
+        buildMarker(recordMarker, line: recordLine, color: gold, glyph: GameScene.trophyPath())
+        buildMarker(crashMarker, line: crashLine, color: red, glyph: GameScene.crossPath())
+        buildIndicator(recordIndicator, label: recordIndicatorLabel, color: gold, glyph: GameScene.trophyPath())
+        buildIndicator(crashIndicator, label: crashIndicatorLabel, color: red, glyph: GameScene.crossPath())
+    }
+
+    // MARK: - Shield HUD
+
+    /// Top-left indicator: a frame with two blocks. Both filled = full shield, one = half,
+    /// none = empty frame, and a cross when the ship is destroyed.
+    private func buildShieldHUD() {
+        shieldHUD.zPosition = 100
+        shieldHUD.isHidden = true
+        cam.addChild(shieldHUD)
+
+        let tint = UIColor(white: 1, alpha: 0.65)
+        shieldHUDFrame.path = CGPath(rect: CGRect(x: -34, y: -14, width: 68, height: 28), transform: nil)
+        shieldHUDFrame.strokeColor = tint
+        shieldHUDFrame.fillColor = .clear
+        shieldHUDFrame.lineWidth = 2
+        shieldHUD.addChild(shieldHUDFrame)
+
+        for i in 0..<maxShield {
+            let block = SKShapeNode(rect: CGRect(x: -29 + CGFloat(i) * 30, y: -9, width: 28, height: 18))
+            block.fillColor = tint
+            block.strokeColor = .clear
+            shieldHUD.addChild(block)
+            shieldHUDBlocks.append(block)
+        }
+
+        let cross = CGMutablePath()
+        cross.move(to: CGPoint(x: -9, y: -9)); cross.addLine(to: CGPoint(x: 9, y: 9))
+        cross.move(to: CGPoint(x: -9, y: 9)); cross.addLine(to: CGPoint(x: 9, y: -9))
+        shieldHUDDead.path = cross
+        shieldHUDDead.strokeColor = UIColor(red: 1, green: 0.35, blue: 0.35, alpha: 1)
+        shieldHUDDead.lineWidth = 3
+        shieldHUDDead.lineCap = .round
+        shieldHUDDead.isHidden = true
+        shieldHUD.addChild(shieldHUDDead)
+    }
+
+    /// Shows the current shield on the HUD and on the ship itself.
+    private func updateShieldDisplay(dead: Bool = false) {
+        for (i, block) in shieldHUDBlocks.enumerated() { block.isHidden = dead || i >= shieldPoints }
+        shieldHUDFrame.isHidden = dead
+        shieldHUDDead.isHidden = !dead
+        // The bubble around the ship fades as the shield gets weaker.
+        shield.isHidden = shieldPoints == 0
+        shield.alpha = shieldPoints >= maxShield ? 1 : 0.55
+    }
+
+    private func resetShield() {
+        shieldPoints = maxShield
+        shieldRegenTimer = 0
+        updateShieldDisplay()
+    }
+
+    /// Called when the ship hits a rock: the rock breaks and the shield takes the damage.
+    private func hitObstacle(at index: Int) {
+        let obstacle = obstacles.remove(at: index)
+        let damage = obstacle.radius > largeObstacleRadius ? 2 : 1
+        let position = obstacle.node.position
+        obstacle.node.removeFromParent()
+
+        guard shieldPoints > 0 else { crash(); return }
+        shieldPoints = max(0, shieldPoints - damage)
+        shieldRegenTimer = 0
+        updateShieldDisplay()
+
+        shake = max(shake, CGFloat(6 * damage))
+        if Setting.flashes.isOn {
+            flash.removeAllActions()
+            flash.alpha = 0.35
+            flash.run(SKAction.fadeAlpha(to: 0, duration: 0.25))
+        }
+        if Setting.particles.isOn { spawnExplosion(at: position) }
+        UIImpactFeedbackGenerator(style: damage > 1 ? .heavy : .medium).impactOccurred()
+    }
+
+    // MARK: - Record and crash markers
+
+    private static func trophyPath() -> CGPath {
+        let p = CGMutablePath()
+        // Cup
+        p.move(to: CGPoint(x: -6, y: 7)); p.addLine(to: CGPoint(x: 6, y: 7))
+        p.addCurve(to: CGPoint(x: 0, y: -1), control1: CGPoint(x: 6, y: 1), control2: CGPoint(x: 3, y: -1))
+        p.addCurve(to: CGPoint(x: -6, y: 7), control1: CGPoint(x: -3, y: -1), control2: CGPoint(x: -6, y: 1))
+        // Handles
+        p.move(to: CGPoint(x: 6, y: 5)); p.addQuadCurve(to: CGPoint(x: 6, y: 1), control: CGPoint(x: 10, y: 3))
+        p.move(to: CGPoint(x: -6, y: 5)); p.addQuadCurve(to: CGPoint(x: -6, y: 1), control: CGPoint(x: -10, y: 3))
+        // Stem and base
+        p.move(to: CGPoint(x: 0, y: -1)); p.addLine(to: CGPoint(x: 0, y: -5))
+        p.move(to: CGPoint(x: -4, y: -6)); p.addLine(to: CGPoint(x: 4, y: -6))
+        return p
+    }
+
+    private static func crossPath() -> CGPath {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: -6, y: -6)); p.addLine(to: CGPoint(x: 6, y: 6))
+        p.move(to: CGPoint(x: -6, y: 6)); p.addLine(to: CGPoint(x: 6, y: -6))
+        return p
+    }
+
+    /// A dotted vertical line with a ringed icon in the middle.
+    private func buildMarker(_ marker: SKNode, line: SKShapeNode, color: UIColor, glyph: CGPath) {
+        marker.zPosition = 3
+        marker.isHidden = true
+
+        line.strokeColor = color.withAlphaComponent(0.85)
+        line.lineWidth = 3
+        marker.addChild(line)
+
+        let ring = makeRing(color: color, glyph: glyph, radius: 17)
+        ring.name = "ring"
+        marker.addChild(ring)
+        addChild(marker)
+    }
+
+    private func makeRing(color: UIColor, glyph: CGPath, radius: CGFloat) -> SKShapeNode {
+        let ring = SKShapeNode(circleOfRadius: radius)
+        ring.strokeColor = color
+        ring.lineWidth = 2.5
+        ring.fillColor = UIColor.black.withAlphaComponent(0.55)
+        let icon = SKShapeNode(path: glyph)
+        icon.strokeColor = color
+        icon.lineWidth = 2
+        icon.lineCap = .round
+        icon.lineJoin = .round
+        icon.fillColor = .clear
+        icon.setScale(radius / 17)
+        ring.addChild(icon)
+        return ring
+    }
+
+    /// Small icon on the right edge with the meters left, shown while a marker is still ahead
+    /// of the screen so the player can see it coming closer.
+    private func buildIndicator(_ indicator: SKNode, label: SKLabelNode, color: UIColor, glyph: CGPath) {
+        indicator.zPosition = 4
+        indicator.isHidden = true
+        indicator.addChild(makeRing(color: color, glyph: glyph, radius: 13))
+        label.fontName = "Menlo-Bold"
+        label.fontSize = 11
+        label.fontColor = color
+        label.horizontalAlignmentMode = .right
+        label.verticalAlignmentMode = .center
+        label.position = CGPoint(x: -22, y: 0)
+        indicator.addChild(label)
+        addChild(indicator)
+    }
+
+    private func updateIndicator(_ indicator: SKNode, label: SKLabelNode, atMeters meters: Int, row: CGFloat) {
+        let remaining = CGFloat(meters) - distance
+        let x = ship.position.x + remaining * metersPerPoint
+        guard state == .playing, meters > 0, remaining > 0, x >= size.width - 30 else {
+            indicator.isHidden = true
+            return
+        }
+        indicator.isHidden = false
+        let inset = max(34, (view?.safeAreaInsets.right ?? 0) + 24)
+        indicator.position = CGPoint(x: size.width - inset, y: size.height / 2 + row * size.height * 0.14)
+        label.text = "\(Int(remaining.rounded(.up))) m"
+        // Fades in and grows slightly as the marker gets closer (full strength within 150 m).
+        let closeness = 1 - min(1, max(0, (remaining - 150) / 450))
+        indicator.alpha = 0.45 + 0.55 * closeness
+        indicator.setScale(0.9 + 0.25 * closeness)
+    }
+
+    private func layoutMarkerLines() {
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 0, y: -size.height / 2 - 60))
+        path.addLine(to: CGPoint(x: 0, y: size.height / 2 + 60))
+        let dashed = path.copy(dashingWithPhase: 0, lengths: [3, 12])
+        recordLine.path = dashed
+        crashLine.path = dashed
+    }
+
+    /// Places a marker at a distance (in meters) in the scrolling tunnel and hides it off screen.
+    private func positionMarker(_ marker: SKNode, atMeters meters: Int) {
+        guard state == .playing, meters > 0 else { marker.isHidden = true; return }
+        let x = ship.position.x + (CGFloat(meters) - distance) * metersPerPoint
+        guard x > -20, x < size.width + 20 else { marker.isHidden = true; return }
+        marker.isHidden = false
+        let t = terrain(at: x)
+        marker.position = CGPoint(x: x, y: (t.floorY + t.ceilY) / 2)
+        // The icon sits in the middle of the open space, while the line spans the whole screen height.
+        marker.childNode(withName: "ring")?.position = .zero
+        (marker.children.first as? SKShapeNode)?.position.y = size.height / 2 - marker.position.y
+    }
+
+    private func updateMarkers() {
+        let record = best
+        positionMarker(recordMarker, atMeters: record)
+        // Hide the crash marker when it would sit on top of the record.
+        let crashed = lastCrashDistance
+        let crashMeters = crashed == record ? 0 : crashed
+        positionMarker(crashMarker, atMeters: crashMeters)
+
+        updateIndicator(recordIndicator, label: recordIndicatorLabel, atMeters: record, row: 1)
+        updateIndicator(crashIndicator, label: crashIndicatorLabel, atMeters: crashMeters, row: -1)
+    }
+
+    // MARK: - Ship selection
+
+    private static func dartPath(scale: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 13 * scale, y: 0))
+        path.addLine(to: CGPoint(x: -9 * scale, y: 7.5 * scale))
+        path.addLine(to: CGPoint(x: -5 * scale, y: 0))
+        path.addLine(to: CGPoint(x: -9 * scale, y: -7.5 * scale))
+        path.closeSubpath()
+        return path
+    }
+
+    /// Shows the selected ship (image or vector) and moves the engine trail to its tail.
+    /// Also called from the landing screen after the player picks a ship.
+    func applyShip() {
+        let selected = Ship.selected
+        if let name = selected.textureName {
+            let texture = SKTexture(imageNamed: name)
+            let aspect = texture.size().height / max(texture.size().width, 1)
+            shipSprite.texture = texture
+            shipSprite.size = CGSize(width: selected.spriteWidth, height: selected.spriteWidth * aspect)
+            shipSprite.isHidden = false
+            shipBody.isHidden = true
+        } else {
+            shipSprite.isHidden = true
+            shipBody.path = selected.path(scale: 1)
+            shipBody.isHidden = false
+        }
+
+        // The shield follows the shape of the selected ship.
+        let shieldMargin: CGFloat = 4
+        let shieldPath = selected.shieldPath(margin: shieldMargin)
+        shield.path = shieldPath
+
+        // The trail starts a little behind the back of the shield, leaving a gap.
+        let trailGap: CGFloat = 8
+        trail.position = CGPoint(x: shieldPath.boundingBoxOfPath.minX - trailGap, y: 0)
+    }
+
+    /// A larger picture of a ship, used on the selection screen.
+    private func makePreview(of ship: Ship) -> SKNode {
+        if let name = ship.textureName {
+            let texture = SKTexture(imageNamed: name)
+            let aspect = texture.size().height / max(texture.size().width, 1)
+            let sprite = SKSpriteNode(texture: texture)
+            sprite.size = CGSize(width: 110, height: 110 * aspect)
+            return sprite
+        }
+        let shape = SKShapeNode(path: ship.path(scale: 3.2))
+        shape.fillColor = .white
+        shape.strokeColor = .clear
+        return shape
+    }
+
+    private func buildShipsPanel() {
+        shipsPanel.zPosition = 200
+        shipsPanel.isHidden = true
+        cam.addChild(shipsPanel)
+
+        shipsPanel.addChild(shipsBackground)
+        shipsTitle.verticalAlignmentMode = .center
+        shipsPanel.addChild(shipsTitle)
+
+        shipsCloseBox.strokeColor = .white
+        shipsCloseBox.fillColor = .clear
+        shipsCloseBox.lineWidth = 2
+        let x = CGMutablePath()
+        x.move(to: CGPoint(x: -11, y: -11)); x.addLine(to: CGPoint(x: 11, y: 11))
+        x.move(to: CGPoint(x: -11, y: 11)); x.addLine(to: CGPoint(x: 11, y: -11))
+        let cross = SKShapeNode(path: x)
+        cross.strokeColor = .white
+        cross.lineWidth = 1.5
+        shipsCloseBox.addChild(cross)
+        shipsPanel.addChild(shipsCloseBox)
+
+        for ship in Ship.allCases {
+            let node = SKNode()
+            let frame = SKShapeNode(rectOf: CGSize(width: 150, height: 100))
+            frame.lineWidth = 2
+            frame.fillColor = .clear
+            let preview = makePreview(of: ship)
+            let label = SKLabelNode()
+            label.attributedText = spaced(ship.title, size: 11, weight: .regular)
+            label.verticalAlignmentMode = .top
+            label.position = CGPoint(x: 0, y: -66)
+            node.addChild(frame)
+            node.addChild(preview)
+            node.addChild(label)
+            shipsPanel.addChild(node)
+            shipCells.append((ship, node, frame))
+        }
+    }
+
+    private func layoutShipsPanel() {
+        shipsBackground.size = CGSize(width: size.width + 80, height: size.height + 80)
+        shipsTitle.attributedText = spaced("SELECT SHIP", size: min(size.height * 0.1, 40), weight: .light)
+        shipsTitle.position = CGPoint(x: 0, y: size.height * 0.3)
+
+        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        shipsCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
+        shipsCloseBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
+
+        // Fit all cells in one row, shrinking them when there isn't enough room.
+        let count = CGFloat(shipCells.count)
+        let cellWidth = min(size.width * 0.25, 190, (size.width - inset * 2) / count)
+        for (i, cell) in shipCells.enumerated() {
+            cell.node.setScale(min(1, cellWidth / 160))
+            cell.node.position = CGPoint(x: (CGFloat(i) - (count - 1) / 2) * cellWidth, y: -size.height * 0.02)
+        }
+    }
+
+    private func refreshShipCells() {
+        let selected = Ship.selected
+        for cell in shipCells {
+            let isSelected = cell.ship == selected
+            cell.frame.strokeColor = UIColor.white.withAlphaComponent(isSelected ? 1 : 0.3)
+            cell.frame.fillColor = UIColor.white.withAlphaComponent(isSelected ? 0.12 : 0)
+        }
+    }
+
+    private func openShips() {
+        // Reached from the settings screen: swap settings out for the ship screen.
+        isSettingsOpen = false
+        settingsPanel.isHidden = true
+        isShipsOpen = true
+        layoutShipsPanel()
+        refreshShipCells()
+        shipsPanel.isHidden = false
+    }
+
+    private func closeShips() {
+        isShipsOpen = false
+        shipsPanel.isHidden = true
+        openSettings()
+    }
+
+    private func handleShipsTap(at point: CGPoint) {
+        if shipsCloseBox.frame.insetBy(dx: -16, dy: -16).contains(point) {
+            closeShips()
+            return
+        }
+        for cell in shipCells {
+            let s = cell.node.xScale
+            let area = CGRect(x: cell.node.position.x - 75 * s, y: cell.node.position.y - 80 * s,
+                              width: 150 * s, height: 130 * s)
+            if area.contains(point) {
+                Ship.selected = cell.ship
+                applyShip()
+                refreshShipCells()
+                return
+            }
+        }
+    }
+
+    // MARK: - Settings screen
+
+    private func spaced(_ text: String, size: CGFloat, weight: UIFont.Weight) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineSpacing = size * 0.9
+        return NSAttributedString(string: text, attributes: [
+            .font: UIFont.systemFont(ofSize: size, weight: weight),
+            .foregroundColor: UIColor.white,
+            .kern: size * 0.35,
+            .paragraphStyle: style
+        ])
+    }
+
+    private func buildSettingsPanel() {
+        settingsPanel.zPosition = 200
+        settingsPanel.isHidden = true
+        cam.addChild(settingsPanel)
+
+        settingsPanel.addChild(settingsBackground)
+        settingsTitle.verticalAlignmentMode = .center
+        settingsPanel.addChild(settingsTitle)
+
+        // Close button: a square with an X.
+        closeBox.strokeColor = .white
+        closeBox.fillColor = .clear
+        closeBox.lineWidth = 2
+        let x = CGMutablePath()
+        x.move(to: CGPoint(x: -11, y: -11)); x.addLine(to: CGPoint(x: 11, y: 11))
+        x.move(to: CGPoint(x: -11, y: 11)); x.addLine(to: CGPoint(x: 11, y: -11))
+        let cross = SKShapeNode(path: x)
+        cross.strokeColor = .white
+        cross.lineWidth = 1.5
+        closeBox.addChild(cross)
+        settingsPanel.addChild(closeBox)
+
+        // Ships button (top right): a square showing a small ship.
+        shipsIcon.strokeColor = .white
+        shipsIcon.fillColor = .clear
+        shipsIcon.lineWidth = 2
+        let miniShip = SKShapeNode(path: GameScene.dartPath(scale: 1.1))
+        miniShip.fillColor = .white
+        miniShip.strokeColor = .clear
+        shipsIcon.addChild(miniShip)
+        settingsPanel.addChild(shipsIcon)
+
+        for setting in Setting.allCases {
+            let node = SKNode()
+            let outer = SKShapeNode(rectOf: CGSize(width: 30, height: 30))
+            outer.strokeColor = .white
+            outer.fillColor = .clear
+            outer.lineWidth = 2
+            let fill = SKShapeNode(rectOf: CGSize(width: 18, height: 18))
+            fill.fillColor = .white
+            fill.strokeColor = .clear
+            let label = SKLabelNode()
+            label.numberOfLines = 0
+            label.attributedText = spaced(setting.title, size: 11, weight: .regular)
+            label.verticalAlignmentMode = .top
+            label.position = CGPoint(x: 0, y: -28)
+            node.addChild(outer)
+            node.addChild(fill)
+            node.addChild(label)
+            settingsPanel.addChild(node)
+            toggleCells.append((setting, node, fill))
+        }
+    }
+
+    private func layoutSettingsPanel() {
+        settingsBackground.size = CGSize(width: size.width + 80, height: size.height + 80)
+        settingsTitle.attributedText = spaced("SETTINGS", size: min(size.height * 0.14, 56), weight: .light)
+        settingsTitle.position = CGPoint(x: 0, y: size.height * 0.15)
+
+        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        closeBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
+        closeBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
+        shipsIcon.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
+        shipsIcon.position = CGPoint(x: size.width / 2 - inset - 22, y: size.height / 2 - 52)
+
+        let cellWidth = min(size.width * 0.17, 150)
+        let count = CGFloat(toggleCells.count)
+        for (i, cell) in toggleCells.enumerated() {
+            let x = (CGFloat(i) - (count - 1) / 2) * cellWidth
+            cell.node.position = CGPoint(x: x, y: -size.height * 0.2)
+        }
+    }
+
+    private func refreshToggles() {
+        for cell in toggleCells { cell.fill.isHidden = !cell.setting.isOn }
+    }
+
+    /// Called from the landing screen's settings icon.
+    func openSettings() {
+        isSettingsOpen = true
+        layoutSettingsPanel()
+        refreshToggles()
+        settingsPanel.isHidden = false
+    }
+
+    private func closeSettings() {
+        isSettingsOpen = false
+        settingsPanel.isHidden = true
+        applyTrailSetting()
+        onSettingsClosed?()
+    }
+
+    private func applyTrailSetting() {
+        trail.particleBirthRate = (Setting.particles.isOn && state != .crashed) ? 240 : 0
+    }
+
+    private func handleSettingsTap(at point: CGPoint) {
+        if closeBox.frame.insetBy(dx: -16, dy: -16).contains(point) {
+            closeSettings()
+            return
+        }
+        if shipsIcon.frame.insetBy(dx: -16, dy: -16).contains(point) {
+            openShips()
+            return
+        }
+        for cell in toggleCells {
+            let area = CGRect(x: cell.node.position.x - 60, y: cell.node.position.y - 70,
+                              width: 120, height: 100)
+            if area.contains(point) {
+                cell.setting.isOn.toggle()
+                refreshToggles()
+                if cell.setting == .music { MusicPlayer.shared.settingsChanged() }
+                if cell.setting == .soundEffects { MusicPlayer.shared.soundEffectsChanged() }
+                if cell.setting == .particles { applyTrailSetting() }
+                return
+            }
+        }
+    }
+
+    private func layout() {
+        cam.position = CGPoint(x: size.width / 2, y: size.height / 2)
+        flash.size = CGSize(width: size.width + 80, height: size.height + 80)
+        let margin = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        let rightMargin = max(24, (view?.safeAreaInsets.right ?? 0) + 8)
+        scoreLabel.position = CGPoint(x: size.width / 2 - rightMargin, y: size.height / 2 - 40)
+        bestLabel.position = CGPoint(x: size.width / 2 - rightMargin, y: size.height / 2 - 60)
+        shieldHUD.position = CGPoint(x: -size.width / 2 + margin + 34, y: size.height / 2 - 34)
+        layoutSettingsPanel()
+        layoutShipsPanel()
+        layoutGameOverPanel()
+        layoutMarkerLines()
+        ship.position = CGPoint(x: size.width * 0.25, y: size.height / 2)
+        buildLandscape()
+        for line in speedLines {
+            line.position = CGPoint(x: CGFloat.random(in: 0...size.width),
+                                    y: CGFloat.random(in: 0...size.height))
+        }
+    }
+
+    // MARK: - Game flow
+
+    private func resetGame() {
+        state = .ready
+        canRestart = false
+        speedValue = startSpeed * 0.6
+        distance = 0
+        shake = 0
+        edgeFlash = 0
+        lastTouchY = nil
+        pendingDrag = 0
+        ship.isHidden = false
+        ship.position = CGPoint(x: size.width * 0.25, y: size.height / 2)
+        ship.zRotation = 0
+        trail.resetSimulation()
+        applyTrailSetting()
+        resetTunnel()
+        scoreLabel.isHidden = !hasLeftLanding
+        bestLabel.isHidden = !hasLeftLanding
+        shieldHUD.isHidden = !hasLeftLanding
+        resetShield()
+        gameOverPanel.isHidden = true
+        updateHUD()
+        MusicPlayer.shared.stopThrusters()
+        if hasLeftLanding { MusicPlayer.shared.menu() }
+    }
+
+    /// Called when the player taps Play on the landing screen: shows the HUD and starts
+    /// the run straight away (no second tap needed), switching to the game music.
+    func leaveLanding() {
+        hasLeftLanding = true
+        scoreLabel.isHidden = false
+        bestLabel.isHidden = false
+        shieldHUD.isHidden = false
+        startGame()
+    }
+
+    private func startGame() {
+        state = .playing
+        speedValue = startSpeed
+        distance = 0
+        resetShield()
+        MusicPlayer.shared.game()
+        MusicPlayer.shared.startThrusters()
+    }
+
+    private func crash() {
+        state = .crashed
+        canRestart = false
+        shake = 18
+        MusicPlayer.shared.crash()
+        MusicPlayer.shared.stopThrusters()
+        ship.isHidden = true
+        trail.particleBirthRate = 0
+        updateShieldDisplay(dead: true)
+
+        if Setting.flashes.isOn {
+            flash.removeAllActions()
+            flash.alpha = 0.9
+            flash.run(SKAction.fadeAlpha(to: 0, duration: 0.35))
+        }
+
+        if Setting.particles.isOn { spawnExplosion(at: ship.position) }
+        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+
+        let score = Int(distance)
+        lastCrashDistance = score
+        let previousBest = best
+        let isNewBest = score > best
+        if isNewBest { best = score }
+        updateHUD()
+
+        run(SKAction.sequence([
+            SKAction.wait(forDuration: 0.7),
+            SKAction.run { [weak self] in
+                guard let self else { return }
+                self.showGameOver(score: score, previousBest: previousBest, isNewBest: isNewBest)
+                self.canRestart = true
+            }
+        ]))
+    }
+
+    // MARK: - Game over screen
+
+    private func buildGameOverPanel() {
+        gameOverPanel.zPosition = 150
+        gameOverPanel.isHidden = true
+        cam.addChild(gameOverPanel)
+
+        for label in [goScore, goSub, goRetry] {
+            label.verticalAlignmentMode = .center
+            label.horizontalAlignmentMode = .center
+            gameOverPanel.addChild(label)
+        }
+
+        // Lobby button (top left): a square with a left arrow.
+        lobbyIcon.strokeColor = .white
+        lobbyIcon.fillColor = .clear
+        lobbyIcon.lineWidth = 2
+        let arrow = CGMutablePath()
+        arrow.move(to: CGPoint(x: 5, y: 11)); arrow.addLine(to: CGPoint(x: -6, y: 0))
+        arrow.addLine(to: CGPoint(x: 5, y: -11))
+        let chevron = SKShapeNode(path: arrow)
+        chevron.strokeColor = .white
+        chevron.lineWidth = 2
+        lobbyIcon.addChild(chevron)
+        gameOverPanel.addChild(lobbyIcon)
+    }
+
+    private func layoutGameOverPanel() {
+        goScore.position = CGPoint(x: 0, y: size.height * 0.12)
+        goSub.position = CGPoint(x: 0, y: -size.height * 0.1)
+        goRetry.position = CGPoint(x: 0, y: -size.height * 0.3)
+        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        lobbyIcon.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
+        lobbyIcon.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
+    }
+
+    /// Spaced-out text where each part can have its own color (e.g. a yellow "M").
+    private func styled(_ parts: [(String, UIColor)], size: CGFloat, weight: UIFont.Weight) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        let result = NSMutableAttributedString()
+        for (text, color) in parts {
+            result.append(NSAttributedString(string: text, attributes: [
+                .font: UIFont.systemFont(ofSize: size, weight: weight),
+                .foregroundColor: color,
+                .kern: size * 0.3,
+                .paragraphStyle: style
+            ]))
+        }
+        return result
+    }
+
+    private func showGameOver(score: Int, previousBest: Int, isNewBest: Bool) {
+        let accent = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+        goScore.attributedText = styled([("\(score) ", .white), ("M", accent)],
+                                        size: min(size.height * 0.22, 90), weight: .light)
+        if isNewBest {
+            goSub.attributedText = styled([("new high score!", accent)], size: 16, weight: .regular)
+        } else {
+            goSub.attributedText = styled([("\(previousBest - score)", .white), ("M", accent),
+                                           (" to your high score!", .white)], size: 16, weight: .regular)
+        }
+        goRetry.attributedText = styled([("tap anywhere to continue", accent)], size: 13, weight: .regular)
+        layoutGameOverPanel()
+        scoreLabel.isHidden = true
+        bestLabel.isHidden = true
+        shieldHUD.isHidden = true   // the lobby button takes its place
+        gameOverPanel.isHidden = false
+    }
+
+    /// Back to the landing screen (lobby).
+    private func returnToLobby() {
+        hasLeftLanding = false
+        resetGame()
+        MusicPlayer.shared.lobby()
+        onReturnToLobby?()
+    }
+
+    // MARK: - Touch
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first, let view else { return }
+        if isSettingsOpen {
+            handleSettingsTap(at: touch.location(in: cam))
+            return
+        }
+        if isShipsOpen {
+            handleShipsTap(at: touch.location(in: cam))
+            return
+        }
+        switch state {
+        case .ready:
+            startGame()
+            lastTouchY = touch.location(in: view).y
+        case .playing:
+            lastTouchY = touch.location(in: view).y
+        case .crashed:
+            guard canRestart else { return }
+            if lobbyIcon.frame.insetBy(dx: -16, dy: -16).contains(touch.location(in: cam)) {
+                returnToLobby()
+            } else {
+                // Tapping to continue starts the next run immediately.
+                resetGame()
+                startGame()
+                lastTouchY = touch.location(in: view).y
+            }
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard state == .playing, let touch = touches.first, let view, let last = lastTouchY else { return }
+        // View coordinates: y goes down, so invert. View coordinates also ignore camera shake.
+        let y = touch.location(in: view).y
+        let direction: CGFloat = Setting.invertedControls.isOn ? -1 : 1
+        pendingDrag += -(y - last) * dragSensitivity * direction
+        lastTouchY = y
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        lastTouchY = nil
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        lastTouchY = nil
+    }
+
+    // MARK: - Update
+
+    override func update(_ currentTime: TimeInterval) {
+        guard isSetUp, size.width > 1 else { return }
+        let dt = CGFloat(lastTime == 0 ? 0 : min(currentTime - lastTime, 1.0 / 30.0))
+        lastTime = currentTime
+
+        if state == .playing {
+            speedValue = min(maxSpeed, speedValue + acceleration * dt)
+            distance += speedValue * dt / 10
+        }
+        let scrollSpeed = state == .crashed ? speedValue * 0.15 : speedValue
+
+        scrollTunnel(by: scrollSpeed * dt)
+        updateShip(dt: dt)
+        updateSpeedLines(speed: scrollSpeed, dt: dt)
+        updateParallax(scrolled: scrollSpeed * dt)
+        updateObstacles(scrolled: scrollSpeed * dt, dt: dt)
+        updateColors()
+        updateCamera(dt: dt)
+        rebuildWalls()
+
+        updateMarkers()
+
+        if state == .playing {
+            checkCollision(dt: dt)
+            updateHUD()
+        }
+    }
+
+    private func updateShip(dt: CGFloat) {
+        let oldY = ship.position.y
+        switch state {
+        case .ready:
+            // Auto pilot: follow the middle of the open space until the player touches.
+            let t = terrain(at: ship.position.x)
+            let target = (t.floorY + t.ceilY) / 2
+            ship.position.y += (target - ship.position.y) * min(1, dt * 6)
+        case .playing:
+            ship.position.y = min(max(ship.position.y + pendingDrag, 0), size.height)
+        case .crashed:
+            break
+        }
+        pendingDrag = 0
+
+        if dt > 0 {
+            let vy = (ship.position.y - oldY) / dt
+            shipVelocityY += (vy - shipVelocityY) * min(1, dt * 12)
+            ship.zRotation = atan2(shipVelocityY, max(speedValue, 1)) * 0.8
+            if state == .playing {
+                // Full pitch shift at about 1.5 screen heights per second.
+                MusicPlayer.shared.updateThrusters(intensity: Float(shipVelocityY / (size.height * 1.5)))
+            }
+        }
+        trail.particleSpeed = speedValue
+    }
+
+    private func checkCollision(dt: CGFloat) {
+        nearMissCooldown = max(0, nearMissCooldown - dt)
+        var smallestClearance = CGFloat.greatestFiniteMagnitude
+        for dx in [-shipRadius, 0, shipRadius * 1.4] {
+            let t = terrain(at: ship.position.x + dx)
+            let clearance = min(ship.position.y - t.floorY, t.ceilY - ship.position.y) - shipRadius * 0.8
+            smallestClearance = min(smallestClearance, clearance)
+        }
+        // Walls kill straight away, no matter how much shield is left.
+        if smallestClearance < 0 {
+            crash()
+            return
+        }
+
+        // Rocks only damage the shield.
+        var hitIndex: Int?
+        for (i, obstacle) in obstacles.enumerated() {
+            let dx = obstacle.node.position.x - ship.position.x
+            let dy = obstacle.node.position.y - ship.position.y
+            let clearance = (dx * dx + dy * dy).squareRoot() - obstacle.radius * 0.88 - shipRadius * 0.8
+            if clearance < 0 { hitIndex = i; break }
+            smallestClearance = min(smallestClearance, clearance)
+        }
+        if let hitIndex {
+            hitObstacle(at: hitIndex)
+            return
+        }
+
+        // One shield point comes back every few seconds.
+        if shieldPoints < maxShield {
+            shieldRegenTimer += dt
+            if shieldRegenTimer >= shieldRegenInterval {
+                shieldRegenTimer = 0
+                shieldPoints += 1
+                updateShieldDisplay()
+            }
+        }
+
+        if smallestClearance < nearMissDistance && nearMissCooldown == 0 {
+            nearMissCooldown = 0.35
+            if Setting.flashes.isOn { edgeFlash = 1 }
+            shake = max(shake, 4)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    // MARK: - Terrain
+
+    private var progress: CGFloat {
+        min(1, max(0, (speedValue - startSpeed) / (maxSpeed - startSpeed)))
+    }
+
+    private func resetTunnel() {
+        segments.removeAll()
+        floorSlope = 0; floorRun = 0
+        ceilSlope = 0; ceilRun = 0
+        // Start with a calm stretch of low ground and open sky.
+        sectionLeft = 14
+        floorBand = (size.height * 0.05)...(size.height * 0.12)
+        ceilBand = (-size.height * 0.08)...(-size.height * 0.08)
+        var x = -segmentSpacing
+        var previous = Segment(x: x - segmentSpacing, floorH: size.height * 0.08, ceilH: -size.height * 0.08)
+        while x < size.width + segmentSpacing * 2 {
+            var s = nextSegment(after: previous)
+            s.x = x
+            segments.append(s)
+            previous = s
+            x += segmentSpacing
+        }
+        for obstacle in obstacles { obstacle.node.removeFromParent() }
+        obstacles.removeAll()
+        obstacleTimer = 1.5
+    }
+
+    /// Moves one edge of the terrain along a straight slope, picking a new slope every few points.
+    private func stepEdge(_ value: CGFloat, slope: inout CGFloat, run: inout Int,
+                          lower: CGFloat, upper: CGFloat) -> CGFloat {
+        // Outside the wanted band (a new section started): climb or drop quickly into it.
+        let steep = segmentSpacing * 0.9
+        if value < lower { return min(lower, value + steep) }
+        if value > upper { return max(upper, value - steep) }
+        if run <= 0 {
+            slope = CGFloat.random(in: -0.9...0.9) * segmentSpacing
+            run = Int.random(in: 2...6)
+        }
+        run -= 1
+        var v = value + slope
+        if v < lower {
+            v = lower
+            slope = abs(slope)
+        } else if v > upper {
+            v = upper
+            slope = -abs(slope)
+        }
+        return v
+    }
+
+    private func nextSegment(after last: Segment) -> Segment {
+        let h = size.height
+        // The open space between ground and ceiling never gets smaller than this.
+        let minOpen = max(shipRadius * 9, h * 0.45)
+
+        if sectionLeft <= 0 { startSection() }
+        sectionLeft -= 1
+
+        let f = stepEdge(last.floorH, slope: &floorSlope, run: &floorRun,
+                         lower: floorBand.lowerBound, upper: floorBand.upperBound)
+        var c = stepEdge(last.ceilH, slope: &ceilSlope, run: &ceilRun,
+                         lower: ceilBand.lowerBound, upper: ceilBand.upperBound)
+        c = min(c, max(0, h - minOpen - f))
+        return Segment(x: last.x + segmentSpacing, floorH: f, ceilH: c)
+    }
+
+    /// Picks what the next stretch of terrain looks like: ground only, ceiling only,
+    /// both, or neither (open space), each with its own height.
+    private func startSection() {
+        let h = size.height
+        sectionLeft = Int.random(in: 10...36)
+        let hidden = -h * 0.08   // below/above the screen edge, so nothing is visible
+        func band(maxFraction: CGFloat) -> ClosedRange<CGFloat> {
+            let top = h * CGFloat.random(in: 0.1...maxFraction)
+            return (top * 0.55)...top
+        }
+        // Higher terrain becomes possible as you speed up.
+        let floorBandNew = band(maxFraction: 0.3 + 0.12 * progress)
+        let ceilBandNew = band(maxFraction: 0.24 + 0.1 * progress)
+        let none = hidden...hidden
+
+        switch Int.random(in: 0..<10) {
+        case 0...3:     // ground only
+            floorBand = floorBandNew; ceilBand = none
+        case 4...6:     // ceiling only
+            floorBand = none; ceilBand = ceilBandNew
+        case 7...8:     // both
+            floorBand = floorBandNew; ceilBand = ceilBandNew
+        default:        // open space
+            floorBand = none; ceilBand = none
+        }
+    }
+
+    private func scrollTunnel(by amount: CGFloat) {
+        for i in segments.indices { segments[i].x -= amount }
+        while segments.count > 2 && segments[1].x < 0 { segments.removeFirst() }
+        while let last = segments.last, last.x < size.width + segmentSpacing {
+            segments.append(nextSegment(after: last))
+        }
+    }
+
+    /// The y of the ground surface and of the ceiling surface at a given x.
+    private func terrain(at x: CGFloat) -> (floorY: CGFloat, ceilY: CGFloat) {
+        guard let first = segments.first, let last = segments.last, segments.count > 1 else {
+            return (size.height * 0.1, size.height)
+        }
+        let x = min(max(x, first.x), last.x)
+        for i in 0..<(segments.count - 1) {
+            let a = segments[i], b = segments[i + 1]
+            if x >= a.x && x <= b.x {
+                let t = (x - a.x) / (b.x - a.x)
+                let floorH = a.floorH + (b.floorH - a.floorH) * t
+                let ceilH = a.ceilH + (b.ceilH - a.ceilH) * t
+                return (floorH, size.height - ceilH)
+            }
+        }
+        return (size.height * 0.1, size.height)
+    }
+
+    // MARK: - Obstacles
+
+    private static func asteroidPath(radius: CGFloat) -> CGPath {
+        let count = Int.random(in: 7...9)
+        let path = CGMutablePath()
+        for i in 0..<count {
+            let angle = 2 * CGFloat.pi * CGFloat(i) / CGFloat(count) + CGFloat.random(in: -0.2...0.2)
+            let r = radius * CGFloat.random(in: 0.75...1.05)
+            let p = CGPoint(x: cos(angle) * r, y: sin(angle) * r)
+            if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    /// Adds a rock just off the right edge, only where there is room to fly past it.
+    private func spawnObstacle() -> Bool {
+        let x = size.width + 80
+        let radius = CGFloat.random(in: 24...(38 + 24 * progress))
+
+        // The highest ground and lowest ceiling under the rock.
+        var floorTop: CGFloat = 0
+        var ceilBottom = size.height
+        for dx in [-radius, -radius / 2, 0, radius / 2, radius] {
+            let t = terrain(at: x + dx)
+            floorTop = max(floorTop, t.floorY)
+            ceilBottom = min(ceilBottom, t.ceilY)
+        }
+        // Leave at least 90 points free around the rock, so one side is always passable.
+        guard ceilBottom - floorTop >= radius * 2 + 90 else { return false }
+
+        let node = SKShapeNode(path: GameScene.asteroidPath(radius: radius))
+        node.lineWidth = 3
+        node.lineJoin = .round
+        node.zPosition = 3
+        node.position = CGPoint(x: x, y: CGFloat.random(in: (floorTop + radius + 10)...(ceilBottom - radius - 10)))
+        addChild(node)
+        obstacles.append(Obstacle(node: node, radius: radius, spin: CGFloat.random(in: -0.6...0.6)))
+        return true
+    }
+
+    private func updateObstacles(scrolled: CGFloat, dt: CGFloat) {
+        if state == .playing {
+            obstacleTimer -= dt
+            if obstacleTimer <= 0 {
+                // If there was no room, try again very soon.
+                obstacleTimer = spawnObstacle() ? CGFloat.random(in: 0.8...1.5) * (1 - 0.4 * progress) : 0.15
+            }
+        }
+        for obstacle in obstacles {
+            obstacle.node.position.x -= scrolled
+            obstacle.node.zRotation += obstacle.spin * dt
+        }
+        obstacles.removeAll { obstacle in
+            guard obstacle.node.position.x < -obstacle.radius - 20 else { return false }
+            obstacle.node.removeFromParent()
+            return true
+        }
+    }
+
+    private func rebuildWalls() {
+        guard let first = segments.first, let last = segments.last else { return }
+        let top = CGMutablePath(), topEdge = CGMutablePath()
+        let bottom = CGMutablePath(), bottomEdge = CGMutablePath()
+
+        top.move(to: CGPoint(x: first.x, y: size.height + 60))
+        bottom.move(to: CGPoint(x: first.x, y: -60))
+        for (i, s) in segments.enumerated() {
+            let t = CGPoint(x: s.x, y: size.height - s.ceilH)
+            let b = CGPoint(x: s.x, y: s.floorH)
+            top.addLine(to: t)
+            bottom.addLine(to: b)
+            if i == 0 {
+                topEdge.move(to: t)
+                bottomEdge.move(to: b)
+            } else {
+                topEdge.addLine(to: t)
+                bottomEdge.addLine(to: b)
+            }
+        }
+        top.addLine(to: CGPoint(x: last.x, y: size.height + 60))
+        bottom.addLine(to: CGPoint(x: last.x, y: -60))
+        top.closeSubpath()
+        bottom.closeSubpath()
+
+        topWall.path = top
+        bottomWall.path = bottom
+        topGlow.path = topEdge
+        bottomGlow.path = bottomEdge
+    }
+
+    // MARK: - Parallax landscape
+
+    /// Builds the background: faded ridges along the top and bottom (far to near), drifting
+    /// squares and soft diagonal light beams. Each ridge repeats seamlessly, so it scrolls forever.
+    private func buildLandscape() {
+        for layer in parallaxLayers { layer.node.removeFromParent() }
+        parallaxLayers.removeAll()
+        for drifter in drifters { drifter.node.removeFromParent() }
+        drifters.removeAll()
+
+        // (speed factor, vertical factor, ridge height, brightness, wave counts)
+        let specs: [(CGFloat, CGFloat, CGFloat, CGFloat, [Int])] = [
+            (0.10, 0.03, 0.34, 0.33, [2, 5, 11]),
+            (0.22, 0.06, 0.28, 0.28, [3, 7, 17]),
+            (0.38, 0.10, 0.22, 0.23, [4, 9, 23])
+        ]
+        for isTop in [true, false] {
+            for (index, spec) in specs.enumerated() {
+                let node = SKShapeNode()
+                node.lineWidth = 0
+                node.strokeColor = .clear
+                node.path = ridgePath(isTop: isTop, height: size.height * spec.2, waves: spec.4)
+                // Behind the terrain (z 1); nearer layers are drawn later.
+                node.zPosition = -0.5 + CGFloat(index) * 0.1
+                addChild(node)
+                parallaxLayers.append(ParallaxLayer(node: node, speedFactor: spec.0,
+                                                    verticalFactor: spec.1, brightness: spec.3))
+            }
+        }
+
+        // Light beams: wide, faint, tilted, and very slow.
+        for _ in 0..<3 {
+            let beam = SKSpriteNode(color: .white, size: CGSize(width: size.width * CGFloat.random(in: 0.12...0.25),
+                                                                  height: size.height * 2.5))
+            beam.zRotation = 0.55
+            beam.alpha = CGFloat.random(in: 0.03...0.07)
+            beam.blendMode = .add
+            beam.zPosition = -0.9
+            beam.position = CGPoint(x: CGFloat.random(in: 0...size.width), y: size.height / 2)
+            addChild(beam)
+            drifters.append(Drifter(node: beam, speedFactor: 0.04, baseY: size.height / 2, verticalFactor: 0))
+        }
+
+        // Drifting squares and diamonds: bigger ones are "closer", so they move faster.
+        for _ in 0..<26 {
+            let side = CGFloat.random(in: 6...30)
+            let square = SKSpriteNode(color: .white, size: CGSize(width: side, height: side))
+            square.zRotation = Bool.random() ? 0 : .pi / 4
+            square.alpha = 0.08 + 0.22 * side / 30
+            square.zPosition = -0.8
+            let y = CGFloat.random(in: 0...size.height)
+            square.position = CGPoint(x: CGFloat.random(in: 0...size.width), y: y)
+            addChild(square)
+            let factor = 0.12 + 0.5 * side / 30
+            drifters.append(Drifter(node: square, speedFactor: factor, baseY: y, verticalFactor: factor * 0.3))
+        }
+    }
+
+    /// A ridge line two screen-widths long whose second half repeats the first.
+    private func ridgePath(isTop: Bool, height: CGFloat, waves: [Int]) -> CGPath {
+        let width = size.width
+        let phases = waves.map { _ in CGFloat.random(in: 0..<(2 * .pi)) }
+        let overscan: CGFloat = 400   // extra fill so vertical parallax never shows a gap
+        let edge = isTop ? size.height : 0
+        let sign: CGFloat = isTop ? -1 : 1
+
+        func ridgeY(_ x: CGFloat) -> CGFloat {
+            var sum: CGFloat = 0
+            for (i, k) in waves.enumerated() {
+                let amplitude = 1 / CGFloat(i + 1)
+                sum += amplitude * sin(2 * .pi * CGFloat(k) * x / width + phases[i])
+            }
+            // Map roughly -1.8...1.8 to 0...height.
+            let normalized = min(max((sum + 1.8) / 3.6, 0), 1)
+            return edge + sign * height * normalized
+        }
+
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 0, y: edge - sign * overscan))
+        var x: CGFloat = 0
+        while x <= width * 2 {
+            path.addLine(to: CGPoint(x: x, y: ridgeY(x)))
+            x += 6
+        }
+        path.addLine(to: CGPoint(x: width * 2, y: edge - sign * overscan))
+        path.closeSubpath()
+        return path
+    }
+
+    private func updateParallax(scrolled: CGFloat) {
+        let width = size.width
+        guard width > 1 else { return }
+        // Looking up or down shifts far layers a little and near layers more.
+        let shipOffset = ship.position.y - size.height / 2
+        for i in parallaxLayers.indices {
+            parallaxLayers[i].offset = (parallaxLayers[i].offset + scrolled * parallaxLayers[i].speedFactor)
+                .truncatingRemainder(dividingBy: width)
+            parallaxLayers[i].node.position = CGPoint(x: -parallaxLayers[i].offset,
+                                                      y: -shipOffset * parallaxLayers[i].verticalFactor)
+        }
+        for drifter in drifters {
+            let node = drifter.node
+            node.position.x -= scrolled * drifter.speedFactor
+            node.position.y = drifter.baseY - shipOffset * drifter.verticalFactor
+            // Wrap around once fully off the left edge.
+            let margin = max(node.size.width, node.size.height) + 40
+            if node.position.x < -margin { node.position.x = size.width + margin }
+        }
+    }
+
+    // MARK: - Effects
+
+    private func updateSpeedLines(speed: CGFloat, dt: CGFloat) {
+        let alpha = 0.12 + 0.5 * progress
+        for line in speedLines {
+            let factor = line.userData?["factor"] as? CGFloat ?? 1.5
+            line.position.x -= speed * factor * dt
+            line.alpha = alpha
+            line.size.width = 30 + 90 * progress
+            if line.position.x < -line.size.width {
+                line.position = CGPoint(x: size.width + CGFloat.random(in: 0...200),
+                                        y: CGFloat.random(in: 0...size.height))
+            }
+        }
+    }
+
+    private func updateColors() {
+        // Hue moves from cyan to magenta/red as the speed increases.
+        let hue = 0.53 + 0.42 * progress
+        let neon = UIColor(hue: hue, saturation: 0.85, brightness: 1, alpha: 1)
+        // Open, muted space; the terrain is dark with a lighter edge line.
+        let rockEdge = UIColor(hue: hue, saturation: 0.35, brightness: 0.42, alpha: 1)
+        let edge = edgeFlash > 0 ? GameScene.blend(rockEdge, .white, edgeFlash) : rockEdge
+
+        backgroundColor = UIColor(hue: hue, saturation: 0.55, brightness: 0.40, alpha: 1)
+        let fill = UIColor(hue: hue, saturation: 0.3, brightness: 0.17, alpha: 1)
+        for wall in [topWall, bottomWall] {
+            wall.fillColor = fill
+            wall.strokeColor = edge
+        }
+        for glow in [topGlow, bottomGlow] {
+            glow.strokeColor = .clear
+        }
+        for layer in parallaxLayers {
+            layer.node.fillColor = UIColor(hue: hue, saturation: 0.55, brightness: layer.brightness, alpha: 1)
+        }
+        let rockFill = UIColor(hue: hue, saturation: 0.3, brightness: 0.1, alpha: 1)
+        for obstacle in obstacles {
+            obstacle.node.fillColor = rockFill
+            obstacle.node.strokeColor = edge
+        }
+        shipGlow.color = neon
+        trail.particleColor = neon
+    }
+
+    private func updateCamera(dt: CGFloat) {
+        edgeFlash = max(0, edgeFlash - dt * 5)
+        shake = max(0, shake - dt * 40)
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        cam.position = CGPoint(x: center.x + CGFloat.random(in: -1...1) * shake,
+                               y: center.y + CGFloat.random(in: -1...1) * shake)
+    }
+
+    private func spawnExplosion(at point: CGPoint) {
+        let e = SKEmitterNode()
+        e.particleTexture = glowTexture
+        e.particleBirthRate = 4000
+        e.numParticlesToEmit = 140
+        e.particleLifetime = 0.9
+        e.particleLifetimeRange = 0.4
+        e.emissionAngleRange = .pi * 2
+        e.particleSpeed = 280
+        e.particleSpeedRange = 220
+        e.particleAlpha = 1
+        e.particleAlphaSpeed = -1.1
+        e.particleScale = 0.35
+        e.particleScaleRange = 0.2
+        e.particleScaleSpeed = -0.35
+        e.particleColor = shipGlow.color
+        e.particleColorBlendFactor = 1
+        e.particleBlendMode = .add
+        e.position = point
+        e.zPosition = 6
+        addChild(e)
+        e.run(SKAction.sequence([SKAction.wait(forDuration: 1.5), SKAction.removeFromParent()]))
+    }
+
+    private func updateHUD() {
+        scoreLabel.text = "\(Int(distance)) m"
+        bestLabel.text = "BEST \(best) m"
+    }
+
+    // MARK: - Helpers
+
+    private static func makeGlowTexture(size: CGFloat = 64) -> SKTexture {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        let image = renderer.image { ctx in
+            let colors = [UIColor.white.cgColor, UIColor.white.withAlphaComponent(0).cgColor] as CFArray
+            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                      colors: colors, locations: [0, 1])!
+            let c = CGPoint(x: size / 2, y: size / 2)
+            ctx.cgContext.drawRadialGradient(gradient, startCenter: c, startRadius: 0,
+                                             endCenter: c, endRadius: size / 2, options: [])
+        }
+        return SKTexture(image: image)
+    }
+
+    private static func blend(_ a: UIColor, _ b: UIColor, _ t: CGFloat) -> UIColor {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        a.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        b.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        return UIColor(red: r1 + (r2 - r1) * t, green: g1 + (g2 - g1) * t,
+                       blue: b1 + (b2 - b1) * t, alpha: a1 + (a2 - a1) * t)
+    }
+}
