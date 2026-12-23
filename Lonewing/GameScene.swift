@@ -199,6 +199,8 @@ final class GameScene: SKScene {
     private let gameOverPanel = SKNode()
     private let goScore = SKLabelNode()
     private let goSub = SKLabelNode()
+    private let goSplits = SKLabelNode()       // Sprint: the split times of this run
+    private let goBestSplits = SKLabelNode()   // Sprint: the best time for each split
     private let goContinueButton = SKShapeNode()
     private let goContinueLabel = SKLabelNode()
     private let goGhostButton = SKShapeNode()
@@ -2212,7 +2214,7 @@ final class GameScene: SKScene {
         gameOverPanel.isHidden = true
         cam.addChild(gameOverPanel)
 
-        for label in [goScore, goSub] {
+        for label in [goScore, goSub, goSplits, goBestSplits] {
             label.verticalAlignmentMode = .center
             label.horizontalAlignmentMode = .center
             gameOverPanel.addChild(label)
@@ -2245,6 +2247,8 @@ final class GameScene: SKScene {
     private func layoutGameOverPanel() {
         goScore.position = CGPoint(x: 0, y: size.height * 0.12)
         goSub.position = CGPoint(x: 0, y: -size.height * 0.1)
+        goSplits.position = CGPoint(x: 0, y: -size.height * 0.155)
+        goBestSplits.position = CGPoint(x: 0, y: -size.height * 0.155 - 14)
         layoutGameOverButtons()
         let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
         lobbyIcon.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
@@ -2304,7 +2308,26 @@ final class GameScene: SKScene {
         presentGameOverPanel()
     }
 
+    /// One small line with split times, e.g. "500m 8.12   1000m 16.90 ...". 0 = no time ("--").
+    private func splitLine(title: String, times: [Int], color: UIColor) -> NSAttributedString? {
+        guard times.contains(where: { $0 > 0 }) else { return nil }
+        let text = title + zip(sprintSplitMeters, times)
+            .map { "\($0)m \($1 > 0 ? GameScene.formatTime($1) : "--")" }.joined(separator: "   ")
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        return NSAttributedString(string: text, attributes: [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+            .foregroundColor: color,
+            .kern: 0.5,
+            .paragraphStyle: style
+        ])
+    }
+
     private func presentGameOverPanel() {
+        // Sprint (finished or crashed): the splits of this run, and the best time for each split.
+        goSplits.attributedText = mode == .sprint ? splitLine(title: "", times: splitTimes, color: .white) : nil
+        goBestSplits.attributedText = mode == .sprint
+            ? splitLine(title: "BEST  ", times: sprintBestSplits, color: UIColor(white: 1, alpha: 0.5)) : nil
         layoutGameOverPanel()
         scoreLabel.isHidden = true
         bestLabel.isHidden = true
