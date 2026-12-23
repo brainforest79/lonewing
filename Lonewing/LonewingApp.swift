@@ -30,17 +30,20 @@ struct GameContainerView: View {
                 LandingView(onPlay: {
                     scene.leaveLanding()
                     withAnimation(.easeOut(duration: 0.25)) { showLanding = false }
-                }, onRaceGhost: {
-                    scene.leaveLanding(ghostRace: true)
-                    withAnimation(.easeOut(duration: 0.25)) { showLanding = false }
-                }, onBlackout: {
-                    scene.leaveLanding(blackout: true)
-                    withAnimation(.easeOut(duration: 0.25)) { showLanding = false }
                 }, onSettings: {
                     // Hide the landing screen so touches reach the scene's settings screen.
                     showLanding = false
                     scene.onSettingsClosed = { showLanding = true }
                     scene.openSettings()
+                }, onModes: {
+                    // Same as settings: hide the landing screen so touches reach the scene's modes screen.
+                    showLanding = false
+                    scene.onModesClosed = { showLanding = true }
+                    scene.openModes()
+                }, onAbout: {
+                    showLanding = false
+                    scene.onAboutClosed = { showLanding = true }
+                    scene.openAbout()
                 })
                 .transition(.opacity)
             }

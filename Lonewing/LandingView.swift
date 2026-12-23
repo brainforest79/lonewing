@@ -3,17 +3,14 @@ import SwiftUI
 /// The first screen of the game: title, a play button, settings (top left) and about (top right).
 struct LandingView: View {
     let onPlay: () -> Void
-    /// Starts a race against the best recorded run.
-    let onRaceGhost: () -> Void
-    /// Starts the dark game mode with a pulsing light.
-    let onBlackout: () -> Void
     /// Opens the game's settings screen (drawn by the scene).
     let onSettings: () -> Void
+    /// Opens the game modes screen (drawn by the scene).
+    let onModes: () -> Void
+    /// Opens the about screen (drawn by the scene).
+    let onAbout: () -> Void
 
-    @State private var showAbout = false
     @State private var pulse = false
-    /// Distance of the saved ghost in meters (0 = no ghost).
-    @AppStorage("ghostDistance") private var ghostDistance = 0
     #if DEBUG
     @State private var showDebug = false
     #endif
@@ -38,35 +35,17 @@ struct LandingView: View {
                         .foregroundStyle(.white.opacity(0.7))
                 }
 
-                VStack(spacing: 16) {
-                    neonButton("PLAY", size: 22, tracking: 6, horizontal: 56, vertical: 14, action: onPlay)
-                    // The two small buttons share one row, so everything fits in landscape.
-                    HStack(alignment: .top, spacing: 14) {
-                        if ghostDistance > 0 {
-                            neonButton("RACE GHOST  \(ghostDistance) m", size: 14, tracking: 3,
-                                       horizontal: 32, vertical: 9, action: onRaceGhost)
-                        }
-                        VStack(spacing: 6) {
-                            neonButton("BLACKOUT", size: 14, tracking: 3,
-                                       horizontal: 32, vertical: 9, action: onBlackout)
-                            // Warning: the light in this mode flashes on the beat.
-                            Text("PULSING LIGHT")
-                                .font(.system(size: 9, weight: .regular, design: .monospaced))
-                                .tracking(3)
-                                .foregroundStyle(.white.opacity(0.6))
-                        }
-                    }
-                }
+                // The other game modes live on the modes screen, opened from the settings screen.
+                neonButton("PLAY", size: 22, tracking: 6, horizontal: 56, vertical: 14, action: onPlay)
             }
 
             // Corner icons
             VStack {
                 HStack {
                     cornerButton(label: "Settings", action: onSettings) { SettingsIcon() }
+                    cornerButton(label: "Game modes", action: onModes) { ModesIcon() }
                     Spacer()
-                    cornerButton(label: "About", action: { showAbout = true }) {
-                        Image(systemName: "info.circle").font(.system(size: 22))
-                    }
+                    cornerButton(label: "About", action: onAbout) { AboutIcon() }
                 }
                 Spacer()
             }
@@ -91,7 +70,6 @@ struct LandingView: View {
         .onAppear {
             withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { pulse = true }
         }
-        .sheet(isPresented: $showAbout) { AboutSheet() }
     }
 
     private func neonButton(_ title: String, size: CGFloat, tracking: CGFloat, horizontal: CGFloat,
@@ -148,6 +126,8 @@ struct LandingView: View {
                 UserDefaults.standard.set(0, forKey: "lastCrashDistance")
                 UserDefaults.standard.set(0, forKey: "blackoutBestDistance")
                 UserDefaults.standard.set(0, forKey: "blackoutLastCrashDistance")
+                UserDefaults.standard.set(0, forKey: "oneLifeBestDistance")
+                UserDefaults.standard.set(0, forKey: "oneLifeLastCrashDistance")
                 UserDefaults.standard.set(0, forKey: "ghostDistance")   // the scene also deletes the ghost itself
                 NotificationCenter.default.post(name: .debugResetScore, object: nil)
             } label: {
@@ -211,33 +191,40 @@ private struct SettingsIcon: View {
                 context.stroke(Path(knobRect), with: shading, lineWidth: 1.5)
             }
         }
-        .frame(width: 30, height: 30)
+        .frame(width: 44, height: 44)   // same size as the X button on the settings screen
     }
 }
 
-private struct AboutSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
+/// The game modes button icon: a square with a play triangle.
+private struct ModesIcon: View {
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                Text("Lonewing")
-                    .font(.title.bold())
-                Text("Drag up and down to steer your ship through an endless neon tunnel. The longer you survive, the faster it gets.")
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary)
-            }
-            .padding()
-            .navigationTitle("About")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
+        Canvas { context, size in
+            let shading = GraphicsContext.Shading.foreground
+            context.stroke(Path(CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)),
+                           with: shading, lineWidth: 2)
+            var triangle = Path()
+            triangle.move(to: CGPoint(x: size.width * 0.38, y: size.height * 0.27))
+            triangle.addLine(to: CGPoint(x: size.width * 0.72, y: size.height * 0.5))
+            triangle.addLine(to: CGPoint(x: size.width * 0.38, y: size.height * 0.73))
+            triangle.closeSubpath()
+            context.fill(triangle, with: shading)
         }
-        .presentationDetents([.medium])
+        .frame(width: 44, height: 44)   // same size as the settings icon
+    }
+}
+
+/// The about button icon: an "i" in a square box.
+private struct AboutIcon: View {
+    var body: some View {
+        ZStack {
+            Rectangle().stroke(lineWidth: 2)
+            Text("i")
+                .font(.system(size: 24, weight: .bold, design: .monospaced))
+        }
+        .frame(width: 44, height: 44)   // same size as the other icons
     }
 }
 
 #Preview {
-    LandingView(onPlay: {}, onRaceGhost: {}, onBlackout: {}, onSettings: {})
+    LandingView(onPlay: {}, onSettings: {}, onModes: {}, onAbout: {})
 }

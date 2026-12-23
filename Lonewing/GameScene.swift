@@ -8,6 +8,13 @@ extension Notification.Name {
 }
 #endif
 
+/// The game mode of the current run. A ghost race is a variant of `.normal`.
+enum GameMode {
+    case normal
+    case blackout
+    case oneLife
+}
+
 /// First playable step: a ship flies through an endless neon tunnel.
 /// Drag up and down anywhere on the screen to steer. Speed increases all the time.
 final class GameScene: SKScene {
@@ -101,8 +108,17 @@ final class GameScene: SKScene {
     private var shieldHUDBlocks: [SKShapeNode] = []
     private let shieldHUDDead = SKShapeNode()
 
-    // Blackout mode (set before startGame, cleared when going back to the lobby)
-    private var isBlackout = false
+    // The game mode (set before startGame, back to .normal when going back to the lobby).
+    // The HUD texts belong to a mode, so a change forces them to be written again.
+    private var mode: GameMode = .normal {
+        didSet {
+            if mode != oldValue {
+                shownScore = -1
+                shownBest = -1
+            }
+        }
+    }
+    private var isBlackout: Bool { mode == .blackout }
     /// 0 = dark, 1 = full light. Worked out on every frame by `updateLight`.
     private var light: CGFloat = 1
     private var crashLightFrom: CGFloat = 1
@@ -164,14 +180,49 @@ final class GameScene: SKScene {
             }
         }
     }
+    // One life has its own values too.
+    private var oneLifeBest = 0 {
+        didSet { if oneLifeBest != oldValue { UserDefaults.standard.set(oneLifeBest, forKey: "oneLifeBestDistance") } }
+    }
+    private var oneLifeLastCrashDistance = 0 {
+        didSet {
+            if oneLifeLastCrashDistance != oldValue {
+                UserDefaults.standard.set(oneLifeLastCrashDistance, forKey: "oneLifeLastCrashDistance")
+            }
+        }
+    }
     /// The high score and last crash distance of the current mode.
     private var activeBest: Int {
-        get { isBlackout ? blackoutBest : best }
-        set { if isBlackout { blackoutBest = newValue } else { best = newValue } }
+        get {
+            switch mode {
+            case .normal: best
+            case .blackout: blackoutBest
+            case .oneLife: oneLifeBest
+            }
+        }
+        set {
+            switch mode {
+            case .normal: best = newValue
+            case .blackout: blackoutBest = newValue
+            case .oneLife: oneLifeBest = newValue
+            }
+        }
     }
     private var activeLastCrash: Int {
-        get { isBlackout ? blackoutLastCrashDistance : lastCrashDistance }
-        set { if isBlackout { blackoutLastCrashDistance = newValue } else { lastCrashDistance = newValue } }
+        get {
+            switch mode {
+            case .normal: lastCrashDistance
+            case .blackout: blackoutLastCrashDistance
+            case .oneLife: oneLifeLastCrashDistance
+            }
+        }
+        set {
+            switch mode {
+            case .normal: lastCrashDistance = newValue
+            case .blackout: blackoutLastCrashDistance = newValue
+            case .oneLife: oneLifeLastCrashDistance = newValue
+            }
+        }
     }
     // Ghost race. `ghost` is the best recorded run (loaded once in setUp), `activeRace` is the copy
     // being raced right now (nil in normal runs) and `recording` is the run being recorded.
@@ -281,10 +332,46 @@ final class GameScene: SKScene {
     private let settingsTitle = SKLabelNode()
     private let closeBox = SKShapeNode()
     private let shipsIcon = SKShapeNode()
+    private let shipsIconShip = SKShapeNode()
     /// Set by the landing screen so it can come back when settings closes.
     var onSettingsClosed: (() -> Void)?
     private var toggleCells: [(setting: Setting, node: SKNode, fill: SKShapeNode)] = []
     private var isSettingsOpen = false
+
+    // About screen (opened from the "i" button on the landing screen)
+    /// The text on the about screen. Fill it in here.
+    private let aboutText = ""
+    /// Set by the landing screen so it can come back when the about screen closes.
+    var onAboutClosed: (() -> Void)?
+    private let aboutPanel = SKNode()
+    private let aboutBackground = SKSpriteNode(color: .black, size: .zero)
+    private let aboutTitle = SKLabelNode()
+    private let aboutBody = SKLabelNode()
+    private let aboutCloseBox = SKShapeNode()
+    private var isAboutOpen = false
+
+    // Game modes screen (opened from the landing screen)
+    private enum ModeKind: CaseIterable {
+        // In the order they appear on the screen.
+        case ghost, blackout, oneLife
+
+        /// Small text under the button, if the mode needs a note.
+        var caption: String? {
+            switch self {
+            case .ghost: nil
+            case .blackout: "PULSING LIGHT"
+            case .oneLife: "NO SHIELD"
+            }
+        }
+    }
+    /// Set by the landing screen so it can come back when the modes screen closes.
+    var onModesClosed: (() -> Void)?
+    private let modesPanel = SKNode()
+    private let modesBackground = SKSpriteNode(color: .black, size: .zero)
+    private let modesTitle = SKLabelNode()
+    private let modesCloseBox = SKShapeNode()
+    private var modeCells: [(kind: ModeKind, node: SKNode, label: SKLabelNode)] = []
+    private var isModesOpen = false
 
     // Ship selection screen
     private let shipSprite = SKSpriteNode()
@@ -320,6 +407,8 @@ final class GameScene: SKScene {
         lastCrashDistance = UserDefaults.standard.integer(forKey: "lastCrashDistance")
         blackoutBest = UserDefaults.standard.integer(forKey: "blackoutBestDistance")
         blackoutLastCrashDistance = UserDefaults.standard.integer(forKey: "blackoutLastCrashDistance")
+        oneLifeBest = UserDefaults.standard.integer(forKey: "oneLifeBestDistance")
+        oneLifeLastCrashDistance = UserDefaults.standard.integer(forKey: "oneLifeLastCrashDistance")
         // The ghost is read from disk one time, here. No usable file means no ghost.
         ghost = GhostStore.load()
         UserDefaults.standard.set(ghost?.distance ?? 0, forKey: "ghostDistance")
@@ -334,6 +423,8 @@ final class GameScene: SKScene {
                 self?.lastCrashDistance = 0
                 self?.blackoutBest = 0
                 self?.blackoutLastCrashDistance = 0
+                self?.oneLifeBest = 0
+                self?.oneLifeLastCrashDistance = 0
                 self?.updateHUD()
             }
         }
@@ -479,6 +570,8 @@ final class GameScene: SKScene {
         buildShieldHUD()
         buildSettingsPanel()
         buildShipsPanel()
+        buildModesPanel()
+        buildAboutPanel()
         buildGameOverPanel()
         applyShip()
 
@@ -549,7 +642,7 @@ final class GameScene: SKScene {
     }
 
     private func resetShield() {
-        shieldPoints = maxShield
+        shieldPoints = mode == .oneLife ? 0 : maxShield   // One life: no shield at all
         shieldRegenTimer = 0
         updateShieldDisplay()
     }
@@ -727,6 +820,14 @@ final class GameScene: SKScene {
             shipBody.path = selected.path(scale: 1)
             shipBody.isHidden = false
         }
+
+        // The ships button in settings shows the selected ship, scaled to fit and centered.
+        let outline = selected.path(scale: 1)
+        let bounds = outline.boundingBoxOfPath
+        let fit = 28 / max(bounds.width, bounds.height, 1)
+        var transform = CGAffineTransform(scaleX: fit, y: fit)
+            .translatedBy(x: -bounds.midX, y: -bounds.midY)
+        shipsIconShip.path = outline.copy(using: &transform)
 
         // The shield follows the shape of the selected ship.
         let shieldMargin: CGFloat = 4
@@ -938,6 +1039,193 @@ final class GameScene: SKScene {
         }
     }
 
+    // MARK: - About screen
+
+    private func buildAboutPanel() {
+        aboutPanel.zPosition = 200
+        aboutPanel.isHidden = true
+        cam.addChild(aboutPanel)
+
+        aboutPanel.addChild(aboutBackground)
+        aboutTitle.verticalAlignmentMode = .center
+        aboutPanel.addChild(aboutTitle)
+
+        aboutBody.numberOfLines = 0
+        aboutBody.verticalAlignmentMode = .top
+        aboutBody.horizontalAlignmentMode = .center
+        aboutPanel.addChild(aboutBody)
+
+        aboutCloseBox.strokeColor = .white
+        aboutCloseBox.fillColor = .clear
+        aboutCloseBox.lineWidth = 2
+        let x = CGMutablePath()
+        x.move(to: CGPoint(x: -11, y: -11)); x.addLine(to: CGPoint(x: 11, y: 11))
+        x.move(to: CGPoint(x: -11, y: 11)); x.addLine(to: CGPoint(x: 11, y: -11))
+        let cross = SKShapeNode(path: x)
+        cross.strokeColor = .white
+        cross.lineWidth = 1.5
+        aboutCloseBox.addChild(cross)
+        aboutPanel.addChild(aboutCloseBox)
+    }
+
+    private func layoutAboutPanel() {
+        aboutBackground.size = CGSize(width: size.width + 80, height: size.height + 80)
+        aboutTitle.attributedText = spaced("ABOUT", size: min(size.height * 0.1, 40), weight: .light)
+        aboutTitle.position = CGPoint(x: 0, y: size.height * 0.3)
+
+        aboutBody.preferredMaxLayoutWidth = size.width * 0.7
+        aboutBody.attributedText = aboutText.isEmpty ? nil : NSAttributedString(string: aboutText, attributes: [
+            .font: UIFont.systemFont(ofSize: 14, weight: .regular),
+            .foregroundColor: UIColor.white,
+            .paragraphStyle: { let s = NSMutableParagraphStyle(); s.alignment = .center; s.lineSpacing = 4; return s }()
+        ])
+        aboutBody.position = CGPoint(x: 0, y: size.height * 0.18)
+
+        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        aboutCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
+        aboutCloseBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
+    }
+
+    /// Called from the landing screen's "i" button.
+    func openAbout() {
+        isAboutOpen = true
+        layoutAboutPanel()
+        aboutPanel.isHidden = false
+    }
+
+    private func closeAbout() {
+        isAboutOpen = false
+        aboutPanel.isHidden = true
+        onAboutClosed?()
+    }
+
+    // MARK: - Game modes screen
+
+    private func buildModesPanel() {
+        modesPanel.zPosition = 200
+        modesPanel.isHidden = true
+        cam.addChild(modesPanel)
+
+        modesPanel.addChild(modesBackground)
+        modesTitle.verticalAlignmentMode = .center
+        modesPanel.addChild(modesTitle)
+
+        modesCloseBox.strokeColor = .white
+        modesCloseBox.fillColor = .clear
+        modesCloseBox.lineWidth = 2
+        let x = CGMutablePath()
+        x.move(to: CGPoint(x: -11, y: -11)); x.addLine(to: CGPoint(x: 11, y: 11))
+        x.move(to: CGPoint(x: -11, y: 11)); x.addLine(to: CGPoint(x: 11, y: -11))
+        let cross = SKShapeNode(path: x)
+        cross.strokeColor = .white
+        cross.lineWidth = 1.5
+        modesCloseBox.addChild(cross)
+        modesPanel.addChild(modesCloseBox)
+
+        for kind in ModeKind.allCases {
+            let node = SKNode()
+            let frame = SKShapeNode(rectOf: CGSize(width: 240, height: 56), cornerRadius: 28)
+            frame.strokeColor = UIColor(red: 0.2, green: 0.9, blue: 1, alpha: 1)
+            frame.fillColor = .clear
+            frame.lineWidth = 2
+            let label = SKLabelNode()
+            label.verticalAlignmentMode = .center
+            node.addChild(frame)
+            node.addChild(label)
+            if let text = kind.caption {
+                // A short note about the mode, e.g. the warning that the light in Blackout flashes.
+                let caption = SKLabelNode()
+                caption.attributedText = spaced(text, size: 9, weight: .regular)
+                caption.alpha = 0.6
+                caption.verticalAlignmentMode = .top
+                caption.position = CGPoint(x: 0, y: -36)
+                node.addChild(caption)
+            }
+            modesPanel.addChild(node)
+            modeCells.append((kind, node, label))
+        }
+    }
+
+    /// RACE GHOST is only available when a ghost has been recorded.
+    private func isModeAvailable(_ kind: ModeKind) -> Bool {
+        switch kind {
+        case .ghost: ghost != nil
+        case .blackout, .oneLife: true
+        }
+    }
+
+    private func title(of kind: ModeKind) -> String {
+        switch kind {
+        case .ghost: "RACE GHOST  \(ghost?.distance ?? 0) m"
+        case .blackout: "BLACKOUT"
+        case .oneLife: "ONE LIFE"
+        }
+    }
+
+    private func layoutModesPanel() {
+        modesBackground.size = CGSize(width: size.width + 80, height: size.height + 80)
+        modesTitle.attributedText = spaced("GAME MODES", size: min(size.height * 0.1, 40), weight: .light)
+        modesTitle.position = CGPoint(x: 0, y: size.height * 0.3)
+
+        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        modesCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
+        modesCloseBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
+
+        // Buttons in rows of two. A last row with one button is centered.
+        let visible = modeCells.filter { isModeAvailable($0.kind) }
+        for cell in modeCells { cell.node.isHidden = !isModeAvailable(cell.kind) }
+        let spacing = min(260, size.width * 0.42)
+        let rowSpacing: CGFloat = 84
+        let rowCount = (visible.count + 1) / 2
+        // One row keeps its old place; several rows are centered together.
+        let centerY = rowCount > 1 ? -size.height * 0.03 : -size.height * 0.02
+        for (i, cell) in visible.enumerated() {
+            let row = i / 2
+            let inRow = min(2, visible.count - row * 2)
+            cell.label.attributedText = spaced(title(of: cell.kind), size: 13, weight: .bold)
+            cell.node.position = CGPoint(x: (CGFloat(i % 2) - CGFloat(inRow - 1) / 2) * spacing,
+                                         y: centerY + (CGFloat(rowCount - 1) / 2 - CGFloat(row)) * rowSpacing)
+            cell.node.setScale(min(1, (spacing - 12) / 240))
+        }
+    }
+
+    /// Called from the landing screen's game modes icon.
+    func openModes() {
+        isModesOpen = true
+        layoutModesPanel()
+        modesPanel.isHidden = false
+    }
+
+    private func closeModes() {
+        isModesOpen = false
+        modesPanel.isHidden = true
+        onModesClosed?()
+    }
+
+    private func handleModesTap(at point: CGPoint) {
+        if modesCloseBox.frame.insetBy(dx: -16, dy: -16).contains(point) {
+            closeModes()
+            return
+        }
+        for cell in modeCells where isModeAvailable(cell.kind) {
+            let s = cell.node.xScale
+            let area = CGRect(x: cell.node.position.x - 120 * s, y: cell.node.position.y - 28 * s,
+                              width: 240 * s, height: 56 * s)
+            if area.insetBy(dx: -8, dy: -8).contains(point) {
+                // The landing screen is already hidden while this screen is open, so just start.
+                isModesOpen = false
+                modesPanel.isHidden = true
+                applyTrailSetting()
+                switch cell.kind {
+                case .ghost: leaveLanding(ghostRace: true)
+                case .blackout: leaveLanding(mode: .blackout)
+                case .oneLife: leaveLanding(mode: .oneLife)
+                }
+                return
+            }
+        }
+    }
+
     // MARK: - Settings screen
 
     private func spaced(_ text: String, size: CGFloat, weight: UIFont.Weight) -> NSAttributedString {
@@ -978,11 +1266,12 @@ final class GameScene: SKScene {
         shipsIcon.strokeColor = .white
         shipsIcon.fillColor = .clear
         shipsIcon.lineWidth = 2
-        let miniShip = SKShapeNode(path: GameScene.dartPath(scale: 1.1))
-        miniShip.fillColor = .white
-        miniShip.strokeColor = .clear
-        shipsIcon.addChild(miniShip)
+        // The picture inside shows the ship that is in use (see `applyShip`).
+        shipsIconShip.fillColor = .white
+        shipsIconShip.strokeColor = .clear
+        shipsIcon.addChild(shipsIconShip)
         settingsPanel.addChild(shipsIcon)
+
 
         for setting in Setting.allCases {
             let node = SKNode()
@@ -1286,6 +1575,8 @@ final class GameScene: SKScene {
         shieldHUD.position = CGPoint(x: -size.width / 2 + margin + 34, y: size.height / 2 - 34)
         layoutSettingsPanel()
         layoutShipsPanel()
+        layoutModesPanel()
+        layoutAboutPanel()
         layoutGameOverPanel()
         layoutMarkerLines()
         ship.position = CGPoint(x: size.width * 0.25, y: size.height / 2)
@@ -1324,7 +1615,7 @@ final class GameScene: SKScene {
         resetTunnel()
         scoreLabel.isHidden = !hasLeftLanding
         bestLabel.isHidden = !hasLeftLanding
-        shieldHUD.isHidden = !hasLeftLanding
+        shieldHUD.isHidden = !hasLeftLanding || mode == .oneLife   // no shield indicator in One life
         resetShield()
         gameOverPanel.isHidden = true
         updateHUD()
@@ -1334,13 +1625,13 @@ final class GameScene: SKScene {
 
     /// Called when the player taps Play on the landing screen: shows the HUD and starts
     /// the run straight away (no second tap needed), switching to the game music.
-    func leaveLanding(ghostRace: Bool = false, blackout: Bool = false) {
-        isBlackout = blackout
-        isGhostRace = ghostRace && !blackout   // Blackout and a ghost race never run together
+    func leaveLanding(mode: GameMode = .normal, ghostRace: Bool = false) {
+        self.mode = mode
+        isGhostRace = ghostRace && mode == .normal   // a ghost race is only possible in the normal mode
         hasLeftLanding = true
         scoreLabel.isHidden = false
         bestLabel.isHidden = false
-        shieldHUD.isHidden = false
+        shieldHUD.isHidden = mode == .oneLife
         startGame()
     }
 
@@ -1357,13 +1648,14 @@ final class GameScene: SKScene {
         nextRockBeat = firstBeat(multipleOf: 4, atLeast: firstRockMinSeconds)
 
         // Race the ghost only if there is one that was flown on a screen of this size.
-        if !isBlackout, isGhostRace, let ghost, ghost.hasSize(of: size) {
+        // The ghost belongs to the normal mode only.
+        if mode == .normal, isGhostRace, let ghost, ghost.hasSize(of: size) {
             beginRace(against: ghost)
         } else {
             activeRace = nil
             rocksHandedOver = true
-            // Blackout runs are not recorded, so the saved ghost is never touched.
-            if isBlackout { recording = nil } else { startRecording() }
+            // Other modes are not recorded, so the saved ghost is never touched.
+            if mode == .normal { startRecording() } else { recording = nil }
         }
         recNextMeter = 0
         recPrevDistance = distance
@@ -1682,9 +1974,9 @@ final class GameScene: SKScene {
         goGhostButton.position = CGPoint(x: 125, y: y)
     }
 
-    /// A ghost exists, was flown on this screen size, and this is not a Blackout run.
+    /// A ghost exists, was flown on this screen size, and this is the normal mode.
     private var canRaceGhostNow: Bool {
-        guard !isBlackout, let ghost else { return false }
+        guard mode == .normal, let ghost else { return false }
         return ghost.hasSize(of: size)
     }
 
@@ -1725,7 +2017,7 @@ final class GameScene: SKScene {
     private func returnToLobby() {
         hasLeftLanding = false
         isGhostRace = false
-        isBlackout = false
+        mode = .normal
         resetGame()
         MusicPlayer.shared.lobby()
         onReturnToLobby?()
@@ -1741,6 +2033,14 @@ final class GameScene: SKScene {
         }
         if isShipsOpen {
             handleShipsTap(at: touch.location(in: cam))
+            return
+        }
+        if isModesOpen {
+            handleModesTap(at: touch.location(in: cam))
+            return
+        }
+        if isAboutOpen {
+            if aboutCloseBox.frame.insetBy(dx: -16, dy: -16).contains(touch.location(in: cam)) { closeAbout() }
             return
         }
         switch state {
@@ -1903,7 +2203,7 @@ final class GameScene: SKScene {
         }
 
         // One shield point comes back every few seconds.
-        if shieldPoints < maxShield {
+        if mode != .oneLife && shieldPoints < maxShield {
             shieldRegenTimer += dt
             if shieldRegenTimer >= shieldRegenInterval {
                 shieldRegenTimer = 0
