@@ -130,6 +130,28 @@ final class GameScene: SKScene {
     /// Translucent hexagon drawn around the ship.
     private let shield = SKShapeNode()
     private let trail = SKEmitterNode()
+    // Flat exhaust (wedge styles): a unit triangle (length 1, height 1) scaled each frame.
+    private let flame = SKNode()
+    private let flameOuter = SKShapeNode()
+    private let flameCore = SKShapeNode()
+    private let debris = SKEmitterNode()
+    // Mixed style: three streams that shed single flat shapes (sprites, so every shape and color
+    // can be picked per piece). `mixedTrail` marks where they start; the pieces live in `mixedLayer`.
+    private let mixedTrail = SKNode()
+    private let mixedLayer = SKNode()
+    private let mixedStreamAngles: [CGFloat] = [-0.4, 0, 0.4]   // radians from straight back
+    // Only a few of the seven shapes are in play at a time; one of them is swapped every few seconds.
+    private var mixedShapePool: [MixedShape] = [.dash, .heart, .plus, .crescent]
+    private var mixedPoolTimer: CGFloat = 2
+    private var mixedLastShape: MixedShape?
+    private var mixedStreamActive = [false, true, false]        // is the stream shedding right now?
+    private var mixedStreamTimers: [CGFloat] = [0.4, 0.5, 0.2]  // seconds until the stream starts or stops
+    private var mixedEmitTimers: [CGFloat] = [0, 0, 0]          // seconds until the stream sheds its next piece
+    private lazy var mixedTextures: [MixedShape: SKTexture] =
+        Dictionary(uniqueKeysWithValues: MixedShape.allCases.map { ($0, $0.texture()) })
+    private var trailConfig = TrailConfig.current
+    private var flameFlicker: CGFloat = 1
+    private var flameFlickerTimer: CGFloat = 0
     private let cam = SKCameraNode()
     private var speedLines: [SKSpriteNode] = []
 
@@ -154,6 +176,7 @@ final class GameScene: SKScene {
     private let bestLabel = SKLabelNode(fontNamed: "Menlo")
     private let flash = SKSpriteNode(color: .white, size: .zero)
     private lazy var glowTexture: SKTexture = GameScene.makeGlowTexture()
+    private lazy var squareTexture: SKTexture = GameScene.makeSquareTexture()
 
     // Settings screen (drawn on the camera, above everything else)
     private let settingsPanel = SKNode()
@@ -243,9 +266,57 @@ final class GameScene: SKScene {
         trail.position = CGPoint(x: -8, y: 0)
         trail.targetNode = self
 
+        // Flat flame: yellow wedge with an orange core, pointing backward from the ship.
+        let wedge = CGMutablePath()
+        wedge.move(to: CGPoint(x: 0, y: 0.5))
+        wedge.addLine(to: CGPoint(x: 0, y: -0.5))
+        wedge.addLine(to: CGPoint(x: -1, y: 0))
+        wedge.closeSubpath()
+        for (node, color) in [(flameOuter, UIColor(red: 1, green: 0.82, blue: 0.12, alpha: 1)),
+                              (flameCore, UIColor(red: 1, green: 0.5, blue: 0.1, alpha: 1))] {
+            node.path = wedge
+            node.fillColor = color
+            node.strokeColor = .clear
+            node.lineWidth = 0
+        }
+        flameCore.zPosition = 1
+        flame.addChild(flameOuter)
+        flame.addChild(flameCore)
+        flame.zPosition = -1
+
+        // Sparks shed from the tip of the flame: small flat squares that shrink away.
+        debris.particleTexture = squareTexture
+        debris.particleBirthRate = 28
+        debris.particleLifetime = 0.45
+        debris.particleLifetimeRange = 0.15
+        debris.emissionAngle = .pi
+        debris.emissionAngleRange = 0.6
+        debris.particlePositionRange = CGVector(dx: 0, dy: 4)
+        debris.particleAlpha = 0.9
+        debris.particleAlphaSpeed = -1.2
+        debris.particleScale = 0.5
+        debris.particleScaleRange = 0.3
+        debris.particleScaleSpeed = -0.8
+        debris.particleRotationRange = .pi
+        debris.particleRotationSpeed = 4
+        debris.particleColor = UIColor(red: 1, green: 0.7, blue: 0.15, alpha: 1)
+        debris.particleColorBlendFactor = 1
+        debris.particleBlendMode = .alpha
+        debris.targetNode = self
+        debris.zPosition = -1
+
+        mixedLayer.zPosition = 4   // just behind the ship
+        addChild(mixedLayer)
+
         ship.addChild(trail)
+        ship.addChild(mixedTrail)
+        ship.addChild(flame)
+        ship.addChild(debris)
         ship.addChild(shipBody)
         ship.addChild(shipSprite)
+        hullSplit.zPosition = 0.5
+        ship.addChild(hullSplit)
+        buildWindow()
 
         // Shield: a soft, pale hexagon with a faint fill, on top of the ship.
         shield.strokeColor = UIColor(white: 1, alpha: 0.55)
@@ -342,6 +413,19 @@ final class GameScene: SKScene {
         // The bubble around the ship fades as the shield gets weaker.
         shield.isHidden = shieldPoints == 0
         shield.alpha = shieldPoints >= maxShield ? 1 : 0.55
+
+        // At one point left, the bubble and the remaining HUD block blink as a warning.
+        shield.removeAction(forKey: "blink")
+        shieldHUD.removeAction(forKey: "blink")
+        shieldHUD.alpha = 1
+        if shieldPoints == 1 && !dead {
+            let blink = SKAction.repeatForever(SKAction.sequence([
+                SKAction.fadeAlpha(to: 0.15, duration: 0.25),
+                SKAction.fadeAlpha(to: 1, duration: 0.25)
+            ]))
+            shield.run(blink, withKey: "blink")
+            shieldHUD.run(blink, withKey: "blink")
+        }
     }
 
     private func resetShield() {
@@ -530,7 +614,92 @@ final class GameScene: SKScene {
 
         // The trail starts a little behind the back of the shield, leaving a gap.
         let trailGap: CGFloat = 8
+        updateHullSplit(for: selected)
+        updateWindowHull(for: selected)
         trail.position = CGPoint(x: shieldPath.boundingBoxOfPath.minX - trailGap, y: 0)
+        flame.position = trail.position
+        mixedTrail.position = trail.position
+        applyTrailStyle()
+    }
+
+    // MARK: - Hull split
+
+    /// Clipped to the hull outline: a grey back section plus a thin dark line where it meets the front.
+    private let hullSplit = SKCropNode()
+
+    private func updateHullSplit(for selected: Ship) {
+        let outline = selected.path(scale: 1)
+        let bounds = outline.boundingBoxOfPath
+        let splitX = bounds.minX + bounds.width * 0.3
+
+        let mask = SKShapeNode(path: outline)
+        mask.fillColor = .white
+        mask.strokeColor = .clear
+        hullSplit.maskNode = mask
+        hullSplit.removeAllChildren()
+
+        let back = SKSpriteNode(color: UIColor(white: 0.62, alpha: 1),
+                                size: CGSize(width: splitX - bounds.minX + 2, height: bounds.height + 4))
+        back.anchorPoint = CGPoint(x: 1, y: 0.5)
+        back.position = CGPoint(x: splitX, y: 0)
+        hullSplit.addChild(back)
+
+        let line = SKSpriteNode(color: UIColor(white: 0.3, alpha: 1),
+                                size: CGSize(width: 1.6, height: bounds.height + 4))
+        line.position = CGPoint(x: splitX, y: 0)
+        line.zPosition = 1
+        hullSplit.addChild(line)
+    }
+
+    // MARK: - Cockpit window
+
+    private let windowRadius: CGFloat = 2.6
+    private let windowX: CGFloat = 2.5
+    private let windowSpinRate: CGFloat = 0.025   // radians per point of vertical travel
+    /// Clipped to the hull outline, so the window never sticks out past the edge.
+    private let windowCrop = SKCropNode()
+    private let windowNode = SKNode()
+    private var windowPhase: CGFloat = 0
+    private var windowTravel: CGFloat = 3         // how far the window moves up/down the hull
+
+    /// A round window painted on the hull. The ship rolls around its length, so the window
+    /// travels up and down the body, gets squashed as it nears the edge, and disappears
+    /// round the back before coming around again.
+    private func buildWindow() {
+        let r = windowRadius
+        let glass = SKShapeNode(circleOfRadius: r)
+        glass.fillColor = UIColor(red: 0.08, green: 0.1, blue: 0.14, alpha: 1)
+        glass.strokeColor = UIColor(red: 0.55, green: 0.85, blue: 1, alpha: 1)
+        glass.lineWidth = 0.7
+        windowNode.addChild(glass)
+
+        let glint = SKShapeNode(circleOfRadius: r * 0.28)
+        glint.fillColor = UIColor(red: 0.55, green: 0.85, blue: 1, alpha: 0.9)
+        glint.strokeColor = .clear
+        glint.position = CGPoint(x: r * 0.3, y: r * 0.3)
+        windowNode.addChild(glint)
+
+        windowCrop.addChild(windowNode)
+        windowCrop.zPosition = 1
+        ship.addChild(windowCrop)
+        updateWindow()
+    }
+
+    /// Re-clips the window to the current ship and works out how far it can travel.
+    private func updateWindowHull(for selected: Ship) {
+        let mask = SKShapeNode(path: selected.path(scale: 1))
+        mask.fillColor = .white
+        mask.strokeColor = .clear
+        windowCrop.maskNode = mask
+        windowTravel = max(0, selected.halfHeight(at: windowX) - 0.5)
+        updateWindow()
+    }
+
+    private func updateWindow() {
+        let facing = cos(windowPhase)                     // > 0: on the side facing us
+        windowNode.isHidden = facing < 0.08
+        windowNode.position = CGPoint(x: windowX, y: windowTravel * sin(windowPhase))
+        windowNode.yScale = max(facing, 0.08)             // squashed as it turns away
     }
 
     /// A larger picture of a ship, used on the selection screen.
@@ -754,8 +923,195 @@ final class GameScene: SKScene {
         onSettingsClosed?()
     }
 
+    /// Sets up the emitters and the flame for the chosen exhaust style (see `TrailConfig`).
+    private func applyTrailStyle() {
+        trailConfig = TrailConfig.current
+        let style = trailConfig.style
+        let usesEmitter = style == .glow || style == .flatParticles
+
+        if style == .flatParticles {
+            // Rolling flat squares: they change size along the tail and fade out far behind the ship.
+            trail.particleTexture = squareTexture
+            trail.particleLifetime = 0.9
+            trail.particleLifetimeRange = 0.3
+            trail.particlePositionRange = CGVector(dx: 0, dy: 5)
+            trail.particleAlpha = 1
+            trail.particleAlphaSpeed = 0
+            trail.particleAlphaSequence = GameScene.fadeSequence()
+            trail.particleScale = 1
+            trail.particleScaleRange = 0
+            trail.particleScaleSpeed = 0
+            trail.particleScaleSequence = GameScene.sizeSequence(peak: 1.1)
+            trail.particleRotation = 0
+            trail.particleRotationRange = .pi
+            trail.particleRotationSpeed = 5
+            trail.particleColor = UIColor(red: 1, green: 0.82, blue: 0.12, alpha: 1)
+            trail.particleBlendMode = .alpha
+        } else {
+            trail.particleTexture = glowTexture
+            trail.particleLifetime = 0.45
+            trail.particleLifetimeRange = 0.15
+            trail.particlePositionRange = CGVector(dx: 0, dy: 3)
+            trail.particleAlpha = 0.8
+            trail.particleAlphaSpeed = -1.8
+            trail.particleAlphaSequence = nil
+            trail.particleScale = 0.32
+            trail.particleScaleRange = 0
+            trail.particleScaleSpeed = -0.6
+            trail.particleScaleSequence = nil
+            trail.particleRotation = 0
+            trail.particleRotationRange = 0
+            trail.particleRotationSpeed = 0
+            trail.particleBlendMode = .add
+        }
+
+        trail.isHidden = !usesEmitter
+        mixedLayer.removeAllChildren()
+        flame.isHidden = !style.usesFlame
+        flameCore.isHidden = !trailConfig.core
+        debris.isHidden = !(style.usesFlame && trailConfig.debris)
+        trail.resetSimulation()
+        debris.resetSimulation()
+        applyTrailSetting()
+    }
+
     private func applyTrailSetting() {
-        trail.particleBirthRate = (Setting.particles.isOn && state != .crashed) ? 240 : 0
+        let on = Setting.particles.isOn && state != .crashed
+        let style = trailConfig.style
+        let usesEmitter = style == .glow || style == .flatParticles
+        trail.particleBirthRate = on && usesEmitter ? (style == .glow ? 240 : 60) : 0
+        debris.particleBirthRate = on && style.usesFlame && trailConfig.debris ? 28 : 0
+        flame.alpha = on ? 1 : 0
+    }
+
+    /// Mixed style: three separate streams, each in its own direction. A stream sheds in short
+    /// bursts with random pauses in between, so the three never run as one continuous stream and
+    /// their order is random. Every piece gets a random shape (from the current pool, never the
+    /// same as the piece before it), a random color and its own way of fading out.
+    private func updateMixedTrail(dt: CGFloat) {
+        guard Setting.particles.isOn, state != .crashed else { return }
+
+        // Swap one shape in the pool for one that is not in it.
+        mixedPoolTimer -= dt
+        if mixedPoolTimer <= 0 {
+            mixedPoolTimer = CGFloat.random(in: 1.5...3)
+            if let outgoing = mixedShapePool.indices.randomElement(),
+               let incoming = MixedShape.allCases.filter({ !mixedShapePool.contains($0) }).randomElement() {
+                mixedShapePool[outgoing] = incoming
+            }
+        }
+
+        for i in mixedStreamTimers.indices {
+            mixedStreamTimers[i] -= dt
+            if mixedStreamTimers[i] <= 0 {
+                mixedStreamActive[i].toggle()
+                if mixedStreamActive[i] {
+                    mixedStreamTimers[i] = CGFloat.random(in: 0.35...0.9)
+                    mixedEmitTimers[i] = 0
+                } else {
+                    mixedStreamTimers[i] = CGFloat.random(in: 0.3...1.1)   // pause
+                }
+            }
+            guard mixedStreamActive[i] else { continue }
+            mixedEmitTimers[i] -= dt
+            if mixedEmitTimers[i] <= 0 {
+                mixedEmitTimers[i] = CGFloat.random(in: 0.1...0.18)
+                shedMixedPiece(fromStream: i)
+            }
+        }
+    }
+
+    /// One flat shape that flies back from the ship, rolling, growing by 45-100% and fading out.
+    private func shedMixedPiece(fromStream stream: Int) {
+        let candidates = mixedShapePool.filter { $0 != mixedLastShape }
+        let shape = candidates.randomElement() ?? mixedShapePool[0]
+        mixedLastShape = shape
+        let piece = SKSpriteNode(texture: mixedTextures[shape])
+        piece.color = MixedShape.palette.randomElement() ?? .white
+        piece.colorBlendFactor = 1
+        piece.zRotation = CGFloat.random(in: 0...(2 * .pi))
+        let startScale = CGFloat.random(in: 0.8...1.2)
+        piece.setScale(startScale)
+        let origin = ship.convert(mixedTrail.position, to: self)
+        piece.position = CGPoint(x: origin.x, y: origin.y + CGFloat.random(in: -3...3))
+        mixedLayer.addChild(piece)
+
+        let life = TimeInterval.random(in: 0.6...0.9)
+        // A little jitter on top of the stream's angle, so the pieces scatter.
+        let angle = mixedStreamAngles[stream] + CGFloat.random(in: -0.1...0.1)
+        let travel = speedValue * CGFloat.random(in: 0.6...1.0) * CGFloat(life)
+        let roll = CGFloat.random(in: 3...6) * (Bool.random() ? 1 : -1) * CGFloat(life)
+        let endScale = startScale * CGFloat.random(in: 1.45...2.0)
+
+        // Each piece fades out in its own way.
+        var scale = SKAction.scale(to: endScale, duration: life)
+        let fade: SKAction
+        switch Int.random(in: 0..<4) {
+        case 0:   // solid for half its life, then a smooth fade
+            fade = .sequence([.wait(forDuration: life * 0.5), .fadeOut(withDuration: life * 0.5)])
+        case 1:   // starts fading almost at once, slowly
+            fade = .sequence([.wait(forDuration: life * 0.1), .fadeOut(withDuration: life * 0.9)])
+        case 2:   // stays solid, then blinks out
+            let blink = SKAction.sequence([.fadeAlpha(to: 0.15, duration: life * 0.06),
+                                           .fadeAlpha(to: 1, duration: life * 0.06)])
+            fade = .sequence([.wait(forDuration: life * 0.5), .repeat(blink, count: 3), .fadeOut(withDuration: 0.01)])
+        default:  // no fade: it grows, then shrinks to nothing
+            scale = .sequence([.scale(to: endScale, duration: life * 0.6),
+                               .scale(to: 0.01, duration: life * 0.4)])
+            fade = .wait(forDuration: life)
+        }
+        piece.run(.sequence([
+            .group([
+                .moveBy(x: -cos(angle) * travel, y: sin(angle) * travel, duration: life),
+                scale,
+                .rotate(byAngle: roll, duration: life),
+                fade
+            ]),
+            .removeFromParent()
+        ]))
+    }
+
+    /// Size over a flat particle's life: small, then bigger, then small again.
+    private static func sizeSequence(peak: CGFloat) -> SKKeyframeSequence {
+        SKKeyframeSequence(keyframeValues: [peak * 0.4, peak, peak * 0.25], times: [0, 0.4, 1])
+    }
+
+    /// Opacity over a flat particle's life: solid for the first half, then fading out to nothing.
+    private static func fadeSequence() -> SKKeyframeSequence {
+        SKKeyframeSequence(keyframeValues: [1, 1, 0], times: [0, 0.5, 1])
+    }
+
+    /// Picks up debug-menu changes, then sizes the flame: it grows with speed, flickers, and in
+    /// the beat style kicks longer on every beat of the music.
+    private func updateFlame(dt: CGFloat) {
+        if TrailConfig.current != trailConfig { applyTrailStyle() }
+        if trailConfig.style == .mixed {
+            updateMixedTrail(dt: dt)
+            return
+        }
+        guard trailConfig.style.usesFlame else { return }
+
+        flameFlickerTimer -= dt
+        if flameFlickerTimer <= 0 {
+            flameFlickerTimer = 0.05
+            flameFlicker = CGFloat.random(in: 0.85...1.15)
+        }
+        var length = (12 + 14 * progress) * flameFlicker
+        if trailConfig.style == .beatWedge {
+            // 1 right on the beat, falling to 0 before the next one.
+            let phase = musicTime.truncatingRemainder(dividingBy: beatInterval) / beatInterval
+            let pulse = CGFloat(pow(1 - phase, 3))
+            length *= 1 + 0.5 * pulse
+        }
+        let height = 8 + 2 * progress
+        flameOuter.xScale = length
+        flameOuter.yScale = height
+        flameCore.xScale = length * 0.55
+        flameCore.yScale = height * 0.5
+        // Sparks start a little behind the tip of the flame.
+        debris.position = CGPoint(x: flame.position.x - length - 8, y: 0)
+        debris.particleSpeed = speedValue * 0.8
+        debris.particleSpeedRange = speedValue * 0.2
     }
 
     private func handleSettingsTap(at point: CGPoint) {
@@ -816,6 +1172,8 @@ final class GameScene: SKScene {
         ship.position = CGPoint(x: size.width * 0.25, y: size.height / 2)
         ship.zRotation = 0
         trail.resetSimulation()
+        debris.resetSimulation()
+        mixedLayer.removeAllChildren()
         applyTrailSetting()
         resetTunnel()
         scoreLabel.isHidden = !hasLeftLanding
@@ -858,7 +1216,7 @@ final class GameScene: SKScene {
         MusicPlayer.shared.crash()
         MusicPlayer.shared.stopThrusters()
         ship.isHidden = true
-        trail.particleBirthRate = 0
+        applyTrailSetting()
         updateShieldDisplay(dead: true)
 
         if Setting.flashes.isOn {
@@ -1064,12 +1422,21 @@ final class GameScene: SKScene {
             let vy = (ship.position.y - oldY) / dt
             shipVelocityY += (vy - shipVelocityY) * min(1, dt * 12)
             ship.zRotation = atan2(shipVelocityY, max(speedValue, 1)) * 0.8
+            // Ship going up: the window's surface rolls down, and the other way around.
+            windowPhase -= shipVelocityY * windowSpinRate * dt
+            if abs(shipVelocityY) < 25 {
+                // Not moving: ease back to the nearest resting spot (window in the middle).
+                let rest = (windowPhase / (2 * .pi)).rounded() * 2 * .pi
+                windowPhase += (rest - windowPhase) * min(1, dt * 6)
+            }
+            updateWindow()
             if state == .playing {
                 // Full pitch shift at about 1.5 screen heights per second.
                 MusicPlayer.shared.updateThrusters(intensity: Float(shipVelocityY / (size.height * 1.5)))
             }
         }
         trail.particleSpeed = speedValue
+        updateFlame(dt: dt)
     }
 
     private func checkCollision(dt: CGFloat) {
@@ -1647,7 +2014,7 @@ final class GameScene: SKScene {
             obstacle.node.strokeColor = edge
         }
         shipGlow.color = neon
-        trail.particleColor = neon
+        if trailConfig.style == .glow { trail.particleColor = neon }
     }
 
     private func updateCamera(dt: CGFloat) {
@@ -1698,6 +2065,73 @@ final class GameScene: SKScene {
             let c = CGPoint(x: size / 2, y: size / 2)
             ctx.cgContext.drawRadialGradient(gradient, startCenter: c, startRadius: 0,
                                              endCenter: c, endRadius: size / 2, options: [])
+        }
+        return SKTexture(image: image)
+    }
+
+    /// The shapes of the Mixed exhaust style, each with its own color.
+    private enum MixedShape: CaseIterable {
+        case dash, circle, plus, pentagon, heart, crescent, diamond
+
+        /// Every piece picks one of these at random.
+        static let palette: [UIColor] = [
+            UIColor(red: 1, green: 0.55, blue: 0.15, alpha: 1),
+            UIColor(red: 0.25, green: 0.85, blue: 1, alpha: 1),
+            UIColor(red: 0.45, green: 0.95, blue: 0.4, alpha: 1),
+            UIColor(red: 0.7, green: 0.5, blue: 1, alpha: 1),
+            UIColor(red: 1, green: 0.35, blue: 0.5, alpha: 1),
+            UIColor(red: 1, green: 0.9, blue: 0.25, alpha: 1),
+            UIColor(red: 1, green: 0.45, blue: 0.9, alpha: 1)
+        ]
+
+        /// A white 16x16 picture of the shape (tinted by the emitter's color).
+        func texture() -> SKTexture {
+            let s: CGFloat = 16
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: s, height: s))
+            let image = renderer.image { ctx in
+                let c = ctx.cgContext
+                c.setFillColor(UIColor.white.cgColor)
+                func polygon(_ points: [CGPoint]) {
+                    c.addLines(between: points)
+                    c.closePath()
+                    c.fillPath()
+                }
+                switch self {
+                case .dash:
+                    c.fill(CGRect(x: 1, y: 6, width: 14, height: 4))
+                case .circle:
+                    c.fillEllipse(in: CGRect(x: 2, y: 2, width: 12, height: 12))
+                case .plus:
+                    c.fill(CGRect(x: 6, y: 1, width: 4, height: 14))
+                    c.fill(CGRect(x: 1, y: 6, width: 14, height: 4))
+                case .pentagon:
+                    polygon((0..<5).map { i in
+                        let angle = -CGFloat.pi / 2 + CGFloat(i) * 2 * .pi / 5
+                        return CGPoint(x: 8 + 7 * cos(angle), y: 8.5 + 7 * sin(angle))
+                    })
+                case .heart:
+                    // Two round lobes on top of a triangle.
+                    c.fillEllipse(in: CGRect(x: 1.2, y: 1.6, width: 7, height: 7))
+                    c.fillEllipse(in: CGRect(x: 7.8, y: 1.6, width: 7, height: 7))
+                    polygon([CGPoint(x: 1.4, y: 6.6), CGPoint(x: 14.6, y: 6.6), CGPoint(x: 8, y: 14.8)])
+                case .crescent:
+                    c.fillEllipse(in: CGRect(x: 1, y: 1, width: 14, height: 14))
+                    c.setBlendMode(.clear)
+                    c.fillEllipse(in: CGRect(x: 5, y: -0.5, width: 12, height: 12))
+                case .diamond:
+                    polygon([CGPoint(x: 8, y: 1), CGPoint(x: 15, y: 8), CGPoint(x: 8, y: 15), CGPoint(x: 1, y: 8)])
+                }
+            }
+            return SKTexture(image: image)
+        }
+    }
+
+    /// A small white square, used for flat particles (tinted by the emitter's color).
+    private static func makeSquareTexture(size: CGFloat = 8) -> SKTexture {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        let image = renderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
         }
         return SKTexture(image: image)
     }

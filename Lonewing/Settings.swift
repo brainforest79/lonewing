@@ -22,3 +22,41 @@ enum Setting: String, CaseIterable {
         nonmutating set { UserDefaults.standard.set(newValue, forKey: "setting.\(rawValue)") }
     }
 }
+
+/// How the ship's engine exhaust looks. Picked in the debug menu on the landing screen.
+enum TrailStyle: String, CaseIterable {
+    case glow           // the original soft, glowing particles
+    case flatParticles  // the same emitter, but rolling flat squares that change size and fade out
+    case wedge          // a solid, hard-edged flame
+    case beatWedge      // the wedge, with its length kicking on every beat
+    case mixed          // scattered flat shapes (dash, circle, plus, ...) in different colors
+
+    var title: String {
+        switch self {
+        case .glow: return "GLOW"
+        case .flatParticles: return "FLAT"
+        case .wedge: return "WEDGE"
+        case .beatWedge: return "BEAT"
+        case .mixed: return "MIXED"
+        }
+    }
+
+    /// Drawn as a solid flame (otherwise as particles).
+    var usesFlame: Bool { self == .wedge || self == .beatWedge }
+}
+
+/// The exhaust style plus the two extras that go with the wedge styles. Stored in UserDefaults
+/// (the debug menu writes the same keys through @AppStorage).
+struct TrailConfig: Equatable {
+    var style: TrailStyle
+    var core: Bool      // a smaller orange wedge inside the yellow one
+    var debris: Bool    // small flat squares shed from the tip of the flame
+
+    static var current: TrailConfig {
+        let defaults = UserDefaults.standard
+        return TrailConfig(
+            style: TrailStyle(rawValue: defaults.string(forKey: "trail.style") ?? "") ?? .wedge,
+            core: defaults.object(forKey: "trail.core") as? Bool ?? true,
+            debris: defaults.object(forKey: "trail.debris") as? Bool ?? true)
+    }
+}

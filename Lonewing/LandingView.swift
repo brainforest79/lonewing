@@ -8,6 +8,9 @@ struct LandingView: View {
 
     @State private var showAbout = false
     @State private var pulse = false
+    #if DEBUG
+    @State private var showDebug = false
+    #endif
 
     private let neon = Color(red: 0.2, green: 0.9, blue: 1.0)
 
@@ -45,14 +48,31 @@ struct LandingView: View {
             // Corner icons
             VStack {
                 HStack {
-                    cornerButton(systemName: "gearshape.fill", label: "Settings") { onSettings() }
+                    cornerButton(label: "Settings", action: onSettings) { SettingsIcon() }
                     Spacer()
-                    cornerButton(systemName: "info.circle", label: "About") { showAbout = true }
+                    cornerButton(label: "About", action: { showAbout = true }) {
+                        Image(systemName: "info.circle").font(.system(size: 22))
+                    }
                 }
                 Spacer()
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
+
+            #if DEBUG
+            VStack {
+                Spacer()
+                HStack(alignment: .bottom) {
+                    cornerButton(label: "Debug menu", action: { showDebug.toggle() }) {
+                        Image(systemName: "ladybug.fill").font(.system(size: 22))
+                    }
+                    if showDebug { debugMenu }
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 8)
+            #endif
         }
         .onAppear {
             withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { pulse = true }
@@ -60,15 +80,74 @@ struct LandingView: View {
         .sheet(isPresented: $showAbout) { AboutSheet() }
     }
 
-    private func cornerButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
+    private func cornerButton<Icon: View>(label: String, action: @escaping () -> Void,
+                                          @ViewBuilder icon: () -> Icon) -> some View {
         Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 22))
+            icon()
                 .foregroundStyle(.white.opacity(0.85))
                 .frame(width: 48, height: 48)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(label)
+    }
+
+    #if DEBUG
+    // Debug menu: try the exhaust styles. The scene picks the change up on the next frame.
+    @AppStorage("trail.style") private var trailStyle = TrailStyle.wedge
+    @AppStorage("trail.core") private var trailCore = true
+    @AppStorage("trail.debris") private var trailDebris = true
+
+    private var debugMenu: some View {
+        HStack(spacing: 6) {
+            ForEach(TrailStyle.allCases, id: \.self) { style in
+                Button { trailStyle = style } label: {
+                    Text(style.title)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(trailStyle == style ? Color.black : .white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(trailStyle == style ? Color.white : Color.white.opacity(0.15))
+                }
+            }
+            Toggle("CORE", isOn: $trailCore)
+            Toggle("SPARKS", isOn: $trailDebris)
+        }
+        .toggleStyle(.button)
+        .font(.system(size: 10, weight: .bold, design: .monospaced))
+        .tint(neon)
+        .padding(.bottom, 4)
+    }
+    #endif
+}
+
+/// The settings button icon: a square with three sliders.
+private struct SettingsIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let shading = GraphicsContext.Shading.foreground
+            context.stroke(Path(CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)),
+                           with: shading, lineWidth: 2)
+
+            let left = size.width * 0.16, right = size.width * 0.84
+            let knobWidth = size.width * 0.13, knobHeight = size.height * 0.24
+            // (height of the slider, position of the knob along it)
+            let sliders: [(CGFloat, CGFloat)] = [(0.28, 0.62), (0.5, 0.38), (0.72, 0.8)]
+            for (y, knob) in sliders {
+                let lineY = size.height * y
+                let knobX = left + (right - left) * knob
+                // The line stops at the knob, so the hollow knob shows no line through it.
+                var line = Path()
+                line.move(to: CGPoint(x: left, y: lineY))
+                line.addLine(to: CGPoint(x: knobX - knobWidth / 2, y: lineY))
+                line.move(to: CGPoint(x: knobX + knobWidth / 2, y: lineY))
+                line.addLine(to: CGPoint(x: right, y: lineY))
+                context.stroke(line, with: shading, lineWidth: 1.5)
+                let knobRect = CGRect(x: knobX - knobWidth / 2, y: lineY - knobHeight / 2,
+                                      width: knobWidth, height: knobHeight)
+                context.stroke(Path(knobRect), with: shading, lineWidth: 1.5)
+            }
+        }
+        .frame(width: 30, height: 30)
     }
 }
 
