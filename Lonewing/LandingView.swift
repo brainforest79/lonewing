@@ -5,6 +5,8 @@ struct LandingView: View {
     let onPlay: () -> Void
     /// Starts a race against the best recorded run.
     let onRaceGhost: () -> Void
+    /// Starts the dark game mode with a pulsing light.
+    let onBlackout: () -> Void
     /// Opens the game's settings screen (drawn by the scene).
     let onSettings: () -> Void
 
@@ -38,9 +40,21 @@ struct LandingView: View {
 
                 VStack(spacing: 16) {
                     neonButton("PLAY", size: 22, tracking: 6, horizontal: 56, vertical: 14, action: onPlay)
-                    if ghostDistance > 0 {
-                        neonButton("RACE GHOST  \(ghostDistance) m", size: 14, tracking: 3,
-                                   horizontal: 32, vertical: 9, action: onRaceGhost)
+                    // The two small buttons share one row, so everything fits in landscape.
+                    HStack(alignment: .top, spacing: 14) {
+                        if ghostDistance > 0 {
+                            neonButton("RACE GHOST  \(ghostDistance) m", size: 14, tracking: 3,
+                                       horizontal: 32, vertical: 9, action: onRaceGhost)
+                        }
+                        VStack(spacing: 6) {
+                            neonButton("BLACKOUT", size: 14, tracking: 3,
+                                       horizontal: 32, vertical: 9, action: onBlackout)
+                            // Warning: the light in this mode flashes on the beat.
+                            Text("PULSING LIGHT")
+                                .font(.system(size: 9, weight: .regular, design: .monospaced))
+                                .tracking(3)
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
                     }
                 }
             }
@@ -132,6 +146,8 @@ struct LandingView: View {
             Button {
                 UserDefaults.standard.set(0, forKey: "bestDistance")
                 UserDefaults.standard.set(0, forKey: "lastCrashDistance")
+                UserDefaults.standard.set(0, forKey: "blackoutBestDistance")
+                UserDefaults.standard.set(0, forKey: "blackoutLastCrashDistance")
                 UserDefaults.standard.set(0, forKey: "ghostDistance")   // the scene also deletes the ghost itself
                 NotificationCenter.default.post(name: .debugResetScore, object: nil)
             } label: {
@@ -223,5 +239,5 @@ private struct AboutSheet: View {
 }
 
 #Preview {
-    LandingView(onPlay: {}, onRaceGhost: {}, onSettings: {})
+    LandingView(onPlay: {}, onRaceGhost: {}, onBlackout: {}, onSettings: {})
 }

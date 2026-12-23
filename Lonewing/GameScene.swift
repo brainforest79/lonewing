@@ -15,9 +15,9 @@ final class GameScene: SKScene {
     // MARK: - Tuning (change these values to test the feel)
 
     private let segmentSpacing: CGFloat = 32      // distance between tunnel points
-    private let startSpeed: CGFloat = 900         // points per second at the start of a run (0 s)
-    private let midSpeed: CGFloat = 1100           // points per second at midSpeedTime
-    private let maxSpeed: CGFloat = 1500          // top speed, reached at maxSpeedTime and kept after
+    private let normalStartSpeed: CGFloat = 900   // points per second at the start of a run (0 s)
+    private let normalMidSpeed: CGFloat = 1100    // points per second at midSpeedTime
+    private let normalMaxSpeed: CGFloat = 1500    // top speed, reached at maxSpeedTime and kept after
     private let midSpeedTime: CGFloat = 11.3      // seconds into the run when midSpeed is reached
     private let maxSpeedTime: CGFloat = 66        // seconds into the run when maxSpeed is reached
     private let dragSensitivity: CGFloat = 1.6    // 1.0 = ship follows finger exactly
@@ -36,6 +36,20 @@ final class GameScene: SKScene {
     private let fourBeatChanceEarly: CGFloat = 0.7      // chance of a 4 beat gap before midSpeedTime (else 2)
     private let twoBeatChanceMid: CGFloat = 0.7         // chance of a 2 beat gap until lateProgress (else 4)
     private let twoBeatChanceLate: CGFloat = 0.9        // chance of a 2 beat gap after lateProgress (else 4)
+
+    // Blackout mode: speeds are these fractions of (distance to the right edge / time between two lights),
+    // so a part of the tunnel is always lit before it reaches the ship. Never above the normal speeds.
+    private let blackoutStartFraction: CGFloat = 0.6    // at the start of a run
+    private let blackoutMidFraction: CGFloat = 0.7      // at midSpeedTime
+    private let blackoutMaxFraction: CGFloat = 0.8      // at maxSpeedTime
+    // Blackout light (seconds), on every even beat from 0 to 498
+    private let lightRiseTime: TimeInterval = 0.08      // 0 -> 1 before the beat
+    private let lightFallTime: TimeInterval = 0.30      // 1 -> 0 after the beat
+    private let lightLoopFallTime: TimeInterval = 0.63  // after beat 498 the next light is 0.33 s later than usual
+    private let lightStartHold: CGFloat = 1.0           // full light until this runTime
+    private let lightStartEnd: CGFloat = 3.0            // minimum light has faded to 0 at this runTime
+    private let crashLightTime: CGFloat = 0.4           // light rises to 1 after a crash
+    private let dimLightLevel: CGFloat = 0.25           // constant light when SCREEN FLASHES is off
 
     // Ghost race
     private let ghostLead: CGFloat = 60                 // the ghost flies this many points in front of the player
@@ -87,6 +101,29 @@ final class GameScene: SKScene {
     private var shieldHUDBlocks: [SKShapeNode] = []
     private let shieldHUDDead = SKShapeNode()
 
+    // Blackout mode (set before startGame, cleared when going back to the lobby)
+    private var isBlackout = false
+    /// 0 = dark, 1 = full light. Worked out on every frame by `updateLight`.
+    private var light: CGFloat = 1
+    private var crashLightFrom: CGFloat = 1
+    private var crashLightTimer: CGFloat = 0
+    private let darkness = SKSpriteNode(color: .black, size: .zero)
+
+    /// Distance from the ship to the right edge, per time between two lights.
+    private var blackoutSpeedBase: CGFloat {
+        (size.width - size.width * 0.25) / CGFloat(2 * beatInterval)
+    }
+    // The speeds of the current mode.
+    private var startSpeed: CGFloat {
+        isBlackout ? min(normalStartSpeed, blackoutStartFraction * blackoutSpeedBase) : normalStartSpeed
+    }
+    private var midSpeed: CGFloat {
+        isBlackout ? min(normalMidSpeed, blackoutMidFraction * blackoutSpeedBase) : normalMidSpeed
+    }
+    private var maxSpeed: CGFloat {
+        isBlackout ? min(normalMaxSpeed, blackoutMaxFraction * blackoutSpeedBase) : normalMaxSpeed
+    }
+
     private var speedValue: CGFloat = 0
     private var distance: CGFloat = 0
     private var runTime: CGFloat = 0   // seconds since the run started
@@ -104,7 +141,10 @@ final class GameScene: SKScene {
     private let gameOverPanel = SKNode()
     private let goScore = SKLabelNode()
     private let goSub = SKLabelNode()
-    private let goRetry = SKLabelNode()
+    private let goContinueButton = SKShapeNode()
+    private let goContinueLabel = SKLabelNode()
+    private let goGhostButton = SKShapeNode()
+    private let goGhostLabel = SKLabelNode()
     private let lobbyIcon = SKShapeNode()
     /// Set by the app so the landing screen can be shown again.
     var onReturnToLobby: (() -> Void)?
@@ -112,6 +152,26 @@ final class GameScene: SKScene {
     // Kept in memory (loaded once in setUp) and written to UserDefaults only when they change.
     private var best = 0 {
         didSet { if best != oldValue { UserDefaults.standard.set(best, forKey: "bestDistance") } }
+    }
+    // Blackout has its own values, kept in memory the same way.
+    private var blackoutBest = 0 {
+        didSet { if blackoutBest != oldValue { UserDefaults.standard.set(blackoutBest, forKey: "blackoutBestDistance") } }
+    }
+    private var blackoutLastCrashDistance = 0 {
+        didSet {
+            if blackoutLastCrashDistance != oldValue {
+                UserDefaults.standard.set(blackoutLastCrashDistance, forKey: "blackoutLastCrashDistance")
+            }
+        }
+    }
+    /// The high score and last crash distance of the current mode.
+    private var activeBest: Int {
+        get { isBlackout ? blackoutBest : best }
+        set { if isBlackout { blackoutBest = newValue } else { best = newValue } }
+    }
+    private var activeLastCrash: Int {
+        get { isBlackout ? blackoutLastCrashDistance : lastCrashDistance }
+        set { if isBlackout { blackoutLastCrashDistance = newValue } else { lastCrashDistance = newValue } }
     }
     // Ghost race. `ghost` is the best recorded run (loaded once in setUp), `activeRace` is the copy
     // being raced right now (nil in normal runs) and `recording` is the run being recorded.
@@ -258,6 +318,8 @@ final class GameScene: SKScene {
         view?.isMultipleTouchEnabled = false
         best = UserDefaults.standard.integer(forKey: "bestDistance")
         lastCrashDistance = UserDefaults.standard.integer(forKey: "lastCrashDistance")
+        blackoutBest = UserDefaults.standard.integer(forKey: "blackoutBestDistance")
+        blackoutLastCrashDistance = UserDefaults.standard.integer(forKey: "blackoutLastCrashDistance")
         // The ghost is read from disk one time, here. No usable file means no ghost.
         ghost = GhostStore.load()
         UserDefaults.standard.set(ghost?.distance ?? 0, forKey: "ghostDistance")
@@ -270,6 +332,8 @@ final class GameScene: SKScene {
                 self?.clearGhost()
                 self?.best = 0
                 self?.lastCrashDistance = 0
+                self?.blackoutBest = 0
+                self?.blackoutLastCrashDistance = 0
                 self?.updateHUD()
             }
         }
@@ -406,6 +470,12 @@ final class GameScene: SKScene {
         flash.blendMode = .add
         cam.addChild(flash)
 
+        // Blackout: a black layer over the tunnel (z 3.5), under the ship (5), the exhaust (4),
+        // the distance indicators (4), explosions (6) and the HUD.
+        darkness.zPosition = 3.5
+        darkness.isHidden = true
+        cam.addChild(darkness)
+
         buildShieldHUD()
         buildSettingsPanel()
         buildShipsPanel()
@@ -498,7 +568,7 @@ final class GameScene: SKScene {
         updateShieldDisplay()
 
         shake = max(shake, CGFloat(6 * damage))
-        if Setting.flashes.isOn {
+        if Setting.flashes.isOn && !isBlackout {   // no full-screen flash in Blackout
             flash.removeAllActions()
             flash.alpha = 0.35
             flash.run(SKAction.fadeAlpha(to: 0, duration: 0.25))
@@ -618,10 +688,10 @@ final class GameScene: SKScene {
     }
 
     private func updateMarkers() {
-        let record = best
+        let record = activeBest
         positionMarker(recordMarker, atMeters: record)
         // Hide the crash marker when it would sit on top of the record.
-        let crashed = lastCrashDistance
+        let crashed = activeLastCrash
         let crashMeters = crashed == record ? 0 : crashed
         positionMarker(crashMarker, atMeters: crashMeters)
 
@@ -1208,6 +1278,7 @@ final class GameScene: SKScene {
     private func layout() {
         cam.position = CGPoint(x: size.width / 2, y: size.height / 2)
         flash.size = CGSize(width: size.width + 80, height: size.height + 80)
+        darkness.size = flash.size
         let margin = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
         let rightMargin = max(24, (view?.safeAreaInsets.right ?? 0) + 8)
         scoreLabel.position = CGPoint(x: size.width / 2 - rightMargin, y: size.height / 2 - 40)
@@ -1263,8 +1334,9 @@ final class GameScene: SKScene {
 
     /// Called when the player taps Play on the landing screen: shows the HUD and starts
     /// the run straight away (no second tap needed), switching to the game music.
-    func leaveLanding(ghostRace: Bool = false) {
-        isGhostRace = ghostRace
+    func leaveLanding(ghostRace: Bool = false, blackout: Bool = false) {
+        isBlackout = blackout
+        isGhostRace = ghostRace && !blackout   // Blackout and a ghost race never run together
         hasLeftLanding = true
         scoreLabel.isHidden = false
         bestLabel.isHidden = false
@@ -1285,12 +1357,13 @@ final class GameScene: SKScene {
         nextRockBeat = firstBeat(multipleOf: 4, atLeast: firstRockMinSeconds)
 
         // Race the ghost only if there is one that was flown on a screen of this size.
-        if isGhostRace, let ghost, ghost.hasSize(of: size) {
+        if !isBlackout, isGhostRace, let ghost, ghost.hasSize(of: size) {
             beginRace(against: ghost)
         } else {
             activeRace = nil
             rocksHandedOver = true
-            startRecording()
+            // Blackout runs are not recorded, so the saved ghost is never touched.
+            if isBlackout { recording = nil } else { startRecording() }
         }
         recNextMeter = 0
         recPrevDistance = distance
@@ -1518,7 +1591,7 @@ final class GameScene: SKScene {
         applyTrailSetting()
         updateShieldDisplay(dead: true)
 
-        if Setting.flashes.isOn {
+        if Setting.flashes.isOn && !isBlackout {   // no full-screen flash in Blackout
             flash.removeAllActions()
             flash.alpha = 0.9
             flash.run(SKAction.fadeAlpha(to: 0, duration: 0.35))
@@ -1530,10 +1603,10 @@ final class GameScene: SKScene {
         ghostShip.isHidden = true
         let score = max(0, Int(distance))   // negative during the lead-in of a ghost race
         finishRecording(meters: score)
-        lastCrashDistance = score
-        let previousBest = best
-        let isNewBest = score > best
-        if isNewBest { best = score }
+        activeLastCrash = score
+        let previousBest = activeBest
+        let isNewBest = score > previousBest
+        if isNewBest { activeBest = score }
         updateHUD()
 
         run(SKAction.sequence([
@@ -1553,10 +1626,20 @@ final class GameScene: SKScene {
         gameOverPanel.isHidden = true
         cam.addChild(gameOverPanel)
 
-        for label in [goScore, goSub, goRetry] {
+        for label in [goScore, goSub] {
             label.verticalAlignmentMode = .center
             label.horizontalAlignmentMode = .center
             gameOverPanel.addChild(label)
+        }
+
+        // Two choices after a crash: keep playing a normal run, or race the ghost.
+        for (button, label) in [(goContinueButton, goContinueLabel), (goGhostButton, goGhostLabel)] {
+            button.lineWidth = 2
+            button.fillColor = .clear
+            label.verticalAlignmentMode = .center
+            label.horizontalAlignmentMode = .center
+            button.addChild(label)
+            gameOverPanel.addChild(button)
         }
 
         // Lobby button (top left): a square with a left arrow.
@@ -1576,10 +1659,33 @@ final class GameScene: SKScene {
     private func layoutGameOverPanel() {
         goScore.position = CGPoint(x: 0, y: size.height * 0.12)
         goSub.position = CGPoint(x: 0, y: -size.height * 0.1)
-        goRetry.position = CGPoint(x: 0, y: -size.height * 0.3)
+        layoutGameOverButtons()
         let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
         lobbyIcon.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
         lobbyIcon.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
+    }
+
+    /// Both buttons side by side, or only CONTINUE in the middle when there is no ghost to race.
+    private func layoutGameOverButtons() {
+        let accent = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+        let canRaceGhost = canRaceGhostNow
+        let rect = CGRect(x: -105, y: -22, width: 210, height: 44)
+        for (button, label, title) in [(goContinueButton, goContinueLabel, "CONTINUE"),
+                                       (goGhostButton, goGhostLabel, "RACE GHOST")] {
+            button.path = CGPath(roundedRect: rect, cornerWidth: 22, cornerHeight: 22, transform: nil)
+            button.strokeColor = accent
+            label.attributedText = styled([(title, accent)], size: 13, weight: .semibold)
+        }
+        goGhostButton.isHidden = !canRaceGhost
+        let y = -size.height * 0.3
+        goContinueButton.position = CGPoint(x: canRaceGhost ? -125 : 0, y: y)
+        goGhostButton.position = CGPoint(x: 125, y: y)
+    }
+
+    /// A ghost exists, was flown on this screen size, and this is not a Blackout run.
+    private var canRaceGhostNow: Bool {
+        guard !isBlackout, let ghost else { return false }
+        return ghost.hasSize(of: size)
     }
 
     /// Spaced-out text where each part can have its own color (e.g. a yellow "M").
@@ -1608,7 +1714,6 @@ final class GameScene: SKScene {
             goSub.attributedText = styled([("\(previousBest - score)", .white), ("M", accent),
                                            (" to your high score!", .white)], size: 16, weight: .regular)
         }
-        goRetry.attributedText = styled([("tap anywhere to continue", accent)], size: 13, weight: .regular)
         layoutGameOverPanel()
         scoreLabel.isHidden = true
         bestLabel.isHidden = true
@@ -1620,6 +1725,7 @@ final class GameScene: SKScene {
     private func returnToLobby() {
         hasLeftLanding = false
         isGhostRace = false
+        isBlackout = false
         resetGame()
         MusicPlayer.shared.lobby()
         onReturnToLobby?()
@@ -1648,7 +1754,11 @@ final class GameScene: SKScene {
             if lobbyIcon.frame.insetBy(dx: -16, dy: -16).contains(touch.location(in: cam)) {
                 returnToLobby()
             } else {
-                // Tapping to continue starts the next run immediately.
+                // CONTINUE (or a tap anywhere else) starts a normal run; RACE GHOST races the ghost.
+                let point = touch.location(in: cam)
+                let wantsGhost = !goGhostButton.isHidden
+                    && goGhostButton.frame.insetBy(dx: -12, dy: -12).contains(point)
+                isGhostRace = wantsGhost
                 resetGame()
                 startGame()
                 lastTouchY = touch.location(in: view).y
@@ -1691,6 +1801,7 @@ final class GameScene: SKScene {
             distance += speedValue * step / 20
         }
         let scrollSpeed = state == .crashed ? speedValue * 0.15 : speedValue
+        updateLight(dt: dt)
 
         scrollTunnel(by: scrollSpeed * step)
         updateShip(dt: dt)
@@ -1803,7 +1914,7 @@ final class GameScene: SKScene {
 
         if smallestClearance < nearMissDistance && nearMissCooldown == 0 {
             nearMissCooldown = 0.35
-            if Setting.flashes.isOn { edgeFlash = 1 }
+            if Setting.flashes.isOn && !isBlackout { edgeFlash = 1 }
             shake = max(shake, 4)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
@@ -1826,7 +1937,7 @@ final class GameScene: SKScene {
     }
 
     private var progress: CGFloat {
-        min(1, max(0, (speedValue - startSpeed) / (maxSpeed - startSpeed)))
+        min(1, max(0, (speedValue - startSpeed) / max(maxSpeed - startSpeed, 1)))
     }
 
     private func resetTunnel() {
@@ -2025,7 +2136,7 @@ final class GameScene: SKScene {
             shieldNode.fillColor = UIColor(red: 1, green: 0.7, blue: 0.1, alpha: 0.12)
             shieldNode.lineWidth = 2
             shieldNode.lineJoin = .round
-            shieldNode.zPosition = 1
+            shieldNode.zPosition = 0.2   // small, so it stays under the dark layer (z 3.5) in Blackout
             node.addChild(shieldNode)
 
             // Warning mark above the rock while it is still on its way to the ship.
@@ -2036,7 +2147,7 @@ final class GameScene: SKScene {
             warning.fontColor = UIColor(red: 1, green: 0.7, blue: 0.1, alpha: 1)
             warning.verticalAlignmentMode = .center
             warning.horizontalAlignmentMode = .center
-            warning.zPosition = 2
+            warning.zPosition = 0.3
             warning.run(.repeatForever(.sequence([.fadeAlpha(to: 0.35, duration: 0.25), .fadeAlpha(to: 1, duration: 0.25)])))
             node.addChild(warning)
         }
@@ -2090,6 +2201,65 @@ final class GameScene: SKScene {
         if state == .playing {
             if rocksHandedOver { spawnRockOnBeat() } else { replayRecordedRocks() }
         }
+    }
+
+    // MARK: - Blackout light
+
+    private func smoothstep(_ x: Double) -> Double {
+        let t = min(1, max(0, x))
+        return t * t * (3 - 2 * t)
+    }
+
+    /// Light from the music alone: peaks on every even beat from 0 to 498 (none on beat 500),
+    /// rises in `lightRiseTime` before the beat and falls in `lightFallTime` after it.
+    private func beatLight() -> CGFloat {
+        let period = 2 * beatInterval
+        let duration = MusicPlayer.shared.gameTrackDuration
+        let lastIndex = (beatsPerLoop - 2) / 2   // the last lit beat is 498
+        let index = max(0, Int(musicTime / period))
+        var value = 0.0
+        if index <= lastIndex {
+            let after = musicTime - Double(index) * period
+            // After beat 498 the next light is beat 0 of the next loop, so the fade is longer.
+            let fall = index == lastIndex ? lightLoopFallTime : lightFallTime
+            if after < fall { value = 1 - smoothstep(after / fall) }
+        }
+        // Time until the next lit beat; after beat 498 that is beat 0 at the end of the loop.
+        let nextTime = index + 1 <= lastIndex ? Double(index + 1) * period : duration
+        let until = nextTime - musicTime
+        if until < lightRiseTime { value = max(value, smoothstep(1 - until / lightRiseTime)) }
+        return CGFloat(value)
+    }
+
+    /// Full light at the start of a run, fading linearly to nothing.
+    private func startMinimumLight() -> CGFloat {
+        if runTime <= lightStartHold { return 1 }
+        if runTime >= lightStartEnd { return 0 }
+        return 1 - (runTime - lightStartHold) / (lightStartEnd - lightStartHold)
+    }
+
+    /// Works out `light` for this frame and shows it on the dark layer. Normal mode and the
+    /// ready state are always fully lit.
+    private func updateLight(dt: CGFloat) {
+        var value: CGFloat = 1
+        if isBlackout {
+            switch state {
+            case .ready:
+                break
+            case .playing:
+                let beat = Setting.flashes.isOn ? beatLight() : dimLightLevel
+                value = max(startMinimumLight(), beat)
+                crashLightFrom = value   // a crash in this frame starts from here
+                crashLightTimer = 0
+            case .crashed:
+                // Light up so the player sees what was hit, and stay lit.
+                crashLightTimer += dt
+                value = crashLightFrom + (1 - crashLightFrom) * min(1, crashLightTimer / crashLightTime)
+            }
+        }
+        light = value
+        darkness.alpha = 1 - value
+        darkness.isHidden = value >= 0.999
     }
 
     // MARK: - Music clock and beats
@@ -2409,6 +2579,8 @@ final class GameScene: SKScene {
             let factor = line.userData?["factor"] as? CGFloat ?? 1.5
             line.position.x -= speed * factor * dt
             line.alpha = alpha
+            // Blackout: above the dark layer (3.5) so the darkness does not dim them, still under the ship.
+            line.zPosition = isBlackout ? 3.6 : -1
             line.size.width = 30 + 90 * progress
             if line.position.x < -line.size.width {
                 line.position = CGPoint(x: size.width + CGFloat.random(in: 0...200),
@@ -2429,7 +2601,9 @@ final class GameScene: SKScene {
         let neon = UIColor(hue: hue, saturation: 0.85, brightness: 1, alpha: 1)
         // Open, muted space; the terrain is dark with a lighter edge line.
         let rockEdge = UIColor(hue: hue, saturation: 0.35, brightness: 0.42, alpha: 1)
-        let edge = edgeFlash > 0 ? GameScene.blend(rockEdge, .white, edgeFlash) : rockEdge
+        // Blackout: lighter edges, because the player only has a short time to read the shapes.
+        let baseEdge = isBlackout ? GameScene.blend(rockEdge, .white, 0.5) : rockEdge
+        let edge = edgeFlash > 0 ? GameScene.blend(baseEdge, .white, edgeFlash) : baseEdge
 
         backgroundColor = UIColor(hue: hue, saturation: 0.55, brightness: backgroundStyle == .nightSky ? 0.16 : 0.40, alpha: 1)
         let fill = UIColor(hue: hue, saturation: 0.3, brightness: 0.17, alpha: 1)
@@ -2487,9 +2661,10 @@ final class GameScene: SKScene {
             shownScore = score
             scoreLabel.text = "\(score) m"
         }
-        if best != shownBest {
-            shownBest = best
-            bestLabel.text = "BEST \(best) m"
+        let shownBestNow = activeBest
+        if shownBestNow != shownBest {
+            shownBest = shownBestNow
+            bestLabel.text = "BEST \(shownBestNow) m"
         }
     }
 
