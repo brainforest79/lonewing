@@ -420,6 +420,21 @@ final class GameScene: SKScene {
     private var modeCells: [(kind: ModeKind, node: SKNode, label: SKLabelNode, caption: SKLabelNode)] = []
     private var isModesOpen = false
 
+    // High scores screen (opened from the landing screen)
+    /// Set by the landing screen so it can come back when the high scores screen closes.
+    var onScoresClosed: (() -> Void)?
+    private let scoresPanel = SKNode()
+    private let scoresBackground = SKSpriteNode(color: .black, size: .zero)
+    private let scoresTitle = SKLabelNode()
+    private let scoresCloseBox = SKShapeNode()
+    /// The rows; rebuilt every time the screen opens, so they always show the latest numbers.
+    private let scoresContent = SKNode()
+    private var isScoresOpen = false
+    /// Sprint: the best time (hundredths of a second) for each split, 0 = none yet.
+    private var sprintBestSplits: [Int] = [] {
+        didSet { if sprintBestSplits != oldValue { UserDefaults.standard.set(sprintBestSplits, forKey: "sprintBestSplits") } }
+    }
+
     // Ship selection screen
     private let shipSprite = SKSpriteNode()
     private let shipsPanel = SKNode()
@@ -457,6 +472,7 @@ final class GameScene: SKScene {
         oneLifeBest = UserDefaults.standard.integer(forKey: "oneLifeBestDistance")
         oneLifeLastCrashDistance = UserDefaults.standard.integer(forKey: "oneLifeLastCrashDistance")
         sprintBestTime = UserDefaults.standard.integer(forKey: "sprintBestTime")
+        sprintBestSplits = UserDefaults.standard.array(forKey: "sprintBestSplits") as? [Int] ?? []
         // The ghost is read from disk one time, here. No usable file means no ghost.
         ghost = GhostStore.load()
         UserDefaults.standard.set(ghost?.distance ?? 0, forKey: "ghostDistance")
@@ -474,6 +490,7 @@ final class GameScene: SKScene {
                 self?.oneLifeBest = 0
                 self?.oneLifeLastCrashDistance = 0
                 self?.sprintBestTime = 0
+                self?.sprintBestSplits = []
                 self?.updateHUD()
             }
         }
@@ -630,6 +647,7 @@ final class GameScene: SKScene {
         buildSettingsPanel()
         buildShipsPanel()
         buildModesPanel()
+        buildScoresPanel()
         buildAboutPanel()
         buildGameOverPanel()
         applyShip()
@@ -1333,6 +1351,101 @@ final class GameScene: SKScene {
         }
     }
 
+    // MARK: - High scores screen
+
+    private func buildScoresPanel() {
+        scoresPanel.zPosition = 200
+        scoresPanel.isHidden = true
+        cam.addChild(scoresPanel)
+
+        scoresPanel.addChild(scoresBackground)
+        scoresTitle.verticalAlignmentMode = .center
+        scoresPanel.addChild(scoresTitle)
+        scoresPanel.addChild(scoresContent)
+
+        scoresCloseBox.strokeColor = .white
+        scoresCloseBox.fillColor = .clear
+        scoresCloseBox.lineWidth = 2
+        let x = CGMutablePath()
+        x.move(to: CGPoint(x: -11, y: -11)); x.addLine(to: CGPoint(x: 11, y: 11))
+        x.move(to: CGPoint(x: -11, y: 11)); x.addLine(to: CGPoint(x: 11, y: -11))
+        let cross = SKShapeNode(path: x)
+        cross.strokeColor = .white
+        cross.lineWidth = 1.5
+        scoresCloseBox.addChild(cross)
+        scoresPanel.addChild(scoresCloseBox)
+    }
+
+    private func scoresLabel(_ text: String, size: CGFloat, weight: UIFont.Weight, alpha: CGFloat = 1,
+                             align: SKLabelHorizontalAlignmentMode, at point: CGPoint) -> SKLabelNode {
+        let label = SKLabelNode()
+        label.attributedText = spaced(text, size: size, weight: weight)
+        label.horizontalAlignmentMode = align
+        label.verticalAlignmentMode = .center
+        label.alpha = alpha
+        label.position = point
+        return label
+    }
+
+    private func layoutScoresPanel() {
+        scoresBackground.size = CGSize(width: size.width + 80, height: size.height + 80)
+        scoresTitle.attributedText = spaced("HIGH SCORES", size: min(size.height * 0.1, 40), weight: .light)
+        scoresTitle.position = CGPoint(x: 0, y: size.height * 0.3)
+
+        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        scoresCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
+        scoresCloseBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
+
+        // One row per mode: the name on the left, the number on the right.
+        scoresContent.removeAllChildren()
+        let width = min(size.width * 0.6, 360)
+        let step = min(size.height * 0.1, 34)
+        var y = size.height * 0.14
+        let rows: [(String, String)] = [
+            ("NORMAL", scoreText(best)),
+            ("BLACKOUT", scoreText(blackoutBest)),
+            ("ONE LIFE", scoreText(oneLifeBest)),
+            ("SPRINT \(Int(sprintDistance)) M", sprintBestTime > 0 ? "\(GameScene.formatTime(sprintBestTime)) S" : "--")
+        ]
+        for (name, value) in rows {
+            scoresContent.addChild(scoresLabel(name, size: 13, weight: .bold, align: .left,
+                                               at: CGPoint(x: -width / 2, y: y)))
+            scoresContent.addChild(scoresLabel(value, size: 13, weight: .regular, align: .right,
+                                               at: CGPoint(x: width / 2, y: y)))
+            y -= step
+        }
+
+        // The splits of the best sprint run, one column per split.
+        y -= step * 0.4
+        scoresContent.addChild(scoresLabel("BEST SPRINT SPLITS", size: 9, weight: .regular, alpha: 0.6,
+                                           align: .center, at: CGPoint(x: 0, y: y)))
+        let columnWidth = min(size.width * 0.8, 480) / CGFloat(sprintSplitMeters.count)
+        for (i, meters) in sprintSplitMeters.enumerated() {
+            let cx = (CGFloat(i) - CGFloat(sprintSplitMeters.count - 1) / 2) * columnWidth
+            let time = i < sprintBestSplits.count && sprintBestSplits[i] > 0
+                ? GameScene.formatTime(sprintBestSplits[i]) : "--"
+            scoresContent.addChild(scoresLabel("\(meters) M", size: 9, weight: .regular, alpha: 0.6,
+                                               align: .center, at: CGPoint(x: cx, y: y - step * 0.8)))
+            scoresContent.addChild(scoresLabel(time, size: 11, weight: .bold,
+                                               align: .center, at: CGPoint(x: cx, y: y - step * 1.5)))
+        }
+    }
+
+    private func scoreText(_ meters: Int) -> String { meters > 0 ? "\(meters) M" : "--" }
+
+    /// Called from the landing screen's high scores icon.
+    func openScores() {
+        isScoresOpen = true
+        layoutScoresPanel()
+        scoresPanel.isHidden = false
+    }
+
+    private func closeScores() {
+        isScoresOpen = false
+        scoresPanel.isHidden = true
+        onScoresClosed?()
+    }
+
     // MARK: - Settings screen
 
     private func spaced(_ text: String, size: CGFloat, weight: UIFont.Weight) -> NSAttributedString {
@@ -1685,6 +1798,7 @@ final class GameScene: SKScene {
         shieldHUD.position = CGPoint(x: -size.width / 2 + margin + 34, y: size.height / 2 - 34)
         layoutSettingsPanel()
         layoutShipsPanel()
+        layoutScoresPanel()
         layoutModesPanel()
         layoutAboutPanel()
         layoutGameOverPanel()
@@ -2242,6 +2356,10 @@ final class GameScene: SKScene {
             handleModesTap(at: touch.location(in: cam))
             return
         }
+        if isScoresOpen {
+            if scoresCloseBox.frame.insetBy(dx: -16, dy: -16).contains(touch.location(in: cam)) { closeScores() }
+            return
+        }
         if isAboutOpen {
             if aboutCloseBox.frame.insetBy(dx: -16, dy: -16).contains(touch.location(in: cam)) { closeAbout() }
             return
@@ -2308,7 +2426,9 @@ final class GameScene: SKScene {
                 // Note the exact time at each split, backing up the part of this frame that went past it.
                 while splitTimes.count < sprintSplitMeters.count, distance >= CGFloat(sprintSplitMeters[splitTimes.count]) {
                     let past = distance - CGFloat(sprintSplitMeters[splitTimes.count])
-                    splitTimes.append(Int(((runTime - past * metersPerPoint / speedValue) * 100).rounded()))
+                    let time = Int(((runTime - past * metersPerPoint / speedValue) * 100).rounded())
+                    splitTimes.append(time)
+                    recordBestSplit(at: splitTimes.count - 1, time: time)
                 }
                 if distance >= sprintDistance { finishRun() }
             }
@@ -2445,6 +2565,16 @@ final class GameScene: SKScene {
             shake = max(shake, 4)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
+    }
+
+    /// Keeps the best time ever for each split, also from runs that crashed later. 0 = no time yet.
+    /// Written to UserDefaults only when a split improves (at most a few times per run).
+    private func recordBestSplit(at index: Int, time: Int) {
+        var best = sprintBestSplits
+        while best.count < sprintSplitMeters.count { best.append(0) }
+        guard best[index] == 0 || time < best[index] else { return }
+        best[index] = time
+        sprintBestSplits = best
     }
 
     /// Sprint streak: remembers how close the rock came, and when it is behind the ship counts it.

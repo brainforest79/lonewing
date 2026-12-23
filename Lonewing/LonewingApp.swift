@@ -40,6 +40,10 @@ struct GameContainerView: View {
                     showLanding = false
                     scene.onModesClosed = { showLanding = true }
                     scene.openModes()
+                }, onScores: {
+                    showLanding = false
+                    scene.onScoresClosed = { showLanding = true }
+                    scene.openScores()
                 }, onAbout: {
                     showLanding = false
                     scene.onAboutClosed = { showLanding = true }

@@ -7,6 +7,8 @@ struct LandingView: View {
     let onSettings: () -> Void
     /// Opens the game modes screen (drawn by the scene).
     let onModes: () -> Void
+    /// Opens the high scores screen (drawn by the scene).
+    let onScores: () -> Void
     /// Opens the about screen (drawn by the scene).
     let onAbout: () -> Void
 
@@ -44,6 +46,7 @@ struct LandingView: View {
                 HStack {
                     cornerButton(label: "Settings", action: onSettings) { SettingsIcon() }
                     cornerButton(label: "Game modes", action: onModes) { ModesIcon() }
+                    cornerButton(label: "High scores", action: onScores) { ScoresIcon() }
                     Spacer()
                     cornerButton(label: "About", action: onAbout) { AboutIcon() }
                 }
@@ -129,6 +132,7 @@ struct LandingView: View {
                 UserDefaults.standard.set(0, forKey: "oneLifeBestDistance")
                 UserDefaults.standard.set(0, forKey: "oneLifeLastCrashDistance")
                 UserDefaults.standard.set(0, forKey: "sprintBestTime")
+                UserDefaults.standard.removeObject(forKey: "sprintBestSplits")
                 UserDefaults.standard.set(0, forKey: "ghostDistance")   // the scene also deletes the ghost itself
                 NotificationCenter.default.post(name: .debugResetScore, object: nil)
             } label: {
@@ -214,6 +218,25 @@ private struct ModesIcon: View {
     }
 }
 
+/// The high scores button icon: a square with three bars (a podium).
+private struct ScoresIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let shading = GraphicsContext.Shading.foreground
+            context.stroke(Path(CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)),
+                           with: shading, lineWidth: 2)
+            let barWidth = size.width * 0.17
+            let base = size.height * 0.75
+            // (center x, height) of the left, middle and right bar
+            for (x, height) in [(0.3, 0.28), (0.5, 0.45), (0.7, 0.18)] as [(CGFloat, CGFloat)] {
+                context.fill(Path(CGRect(x: size.width * x - barWidth / 2, y: base - size.height * height,
+                                         width: barWidth, height: size.height * height)), with: shading)
+            }
+        }
+        .frame(width: 44, height: 44)   // same size as the other icons
+    }
+}
+
 /// The about button icon: an "i" in a square box.
 private struct AboutIcon: View {
     var body: some View {
@@ -227,5 +250,5 @@ private struct AboutIcon: View {
 }
 
 #Preview {
-    LandingView(onPlay: {}, onSettings: {}, onModes: {}, onAbout: {})
+    LandingView(onPlay: {}, onSettings: {}, onModes: {}, onScores: {}, onAbout: {})
 }
