@@ -17,7 +17,9 @@ struct GameContainerView: View {
         return scene
     }()
 
-    @State private var showLanding = true
+    /// The first screen (title + PLAY); PLAY opens the lobby.
+    @State private var showSplash = true
+    @State private var showLanding = false
 
     var body: some View {
         ZStack {
@@ -26,9 +28,19 @@ struct GameContainerView: View {
                        options: [.ignoresSiblingOrder])
                 .ignoresSafeArea()
 
+            if showSplash {
+                SplashView(onPlay: {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        showSplash = false
+                        showLanding = true
+                    }
+                })
+                .transition(.opacity)
+            }
+
             if showLanding {
-                LandingView(onPlay: {
-                    scene.leaveLanding()
+                LandingView(onPlay: { mode in
+                    scene.leaveLanding(mode: mode)
                     withAnimation(.easeOut(duration: 0.25)) { showLanding = false }
                 }, onSettings: {
                     // Hide the landing screen so touches reach the scene's settings screen.

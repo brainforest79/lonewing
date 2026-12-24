@@ -8,12 +8,67 @@ extension Notification.Name {
 }
 #endif
 
-/// The game mode of the current run. A ghost race is a variant of `.normal`.
-enum GameMode {
-    case normal
-    case blackout
-    case oneLife
-    case sprint
+/// What the player picks on the landing screen: one of five levels or one of three special modes.
+/// A ghost race is a variant of `.adrift`. The raw values are saved ("landing.mode"), so `adrift`
+/// keeps the old raw value "normal".
+enum GameMode: String, CaseIterable {
+    case adrift = "normal"
+    case astray, forsaken, eclipse, comet
+    case blackout, oneLife, sprint
+
+    var title: String {
+        switch self {
+        case .adrift: "ADRIFT"
+        case .astray: "ASTRAY"
+        case .forsaken: "FORSAKEN"
+        case .eclipse: "ECLIPSE"
+        case .comet: "COMET"
+        case .blackout: "BLACKOUT"
+        case .oneLife: "ONE LIFE"
+        case .sprint: "SPRINT"
+        }
+    }
+
+    /// The short line under the name on the landing screen.
+    var line: String {
+        switch self {
+        case .adrift: "LET GO OF HOME"
+        case .astray: "NO WAY BACK"
+        case .forsaken: "NO ONE IS COMING"
+        case .eclipse: "YOUR LIGHT IS ALL YOU HAVE"
+        case .comet: "OUTRUN THE SILENCE"
+        case .blackout: "PULSING LIGHT"
+        case .oneLife: "NO SHIELD"
+        case .sprint: "3000 M"
+        }
+    }
+
+    /// The five levels, then the three special modes.
+    static let levels: [GameMode] = [.adrift, .astray, .forsaken, .eclipse, .comet]
+    static let specials: [GameMode] = [.blackout, .oneLife, .sprint]
+
+    /// UserDefaults key of the high score (meters). Sprint has none: its result is a time.
+    var bestKey: String? {
+        switch self {
+        case .adrift: "bestDistance"
+        case .sprint: nil
+        default: "\(rawValue)BestDistance"
+        }
+    }
+
+    /// UserDefaults key of the distance of the last crash. Sprint has none.
+    var lastCrashKey: String? {
+        switch self {
+        case .adrift: "lastCrashDistance"
+        case .sprint: nil
+        default: "\(rawValue)LastCrashDistance"
+        }
+    }
+
+    /// Hundredths of a second as "47.82".
+    static func formatTime(_ hundredths: Int) -> String {
+        String(format: "%d.%02d", hundredths / 100, hundredths % 100)
+    }
 }
 
 /// First playable step: a ship flies through an endless neon tunnel.
@@ -23,9 +78,6 @@ final class GameScene: SKScene {
     // MARK: - Tuning (change these values to test the feel)
 
     private let segmentSpacing: CGFloat = 32      // distance between tunnel points
-    private let normalStartSpeed: CGFloat = 900   // points per second at the start of a run (0 s)
-    private let normalMidSpeed: CGFloat = 1100    // points per second at midSpeedTime
-    private let normalMaxSpeed: CGFloat = 1500    // top speed, reached at maxSpeedTime and kept after
     private let midSpeedTime: CGFloat = 11.3      // seconds into the run when midSpeed is reached
     private let maxSpeedTime: CGFloat = 66        // seconds into the run when maxSpeed is reached
     private let dragSensitivity: CGFloat = 1.6    // 1.0 = ship follows finger exactly
@@ -41,9 +93,51 @@ final class GameScene: SKScene {
     private let rockSpawnOffset: CGFloat = 360          // rocks appear this far right of the screen edge
     private let terrainLookahead: CGFloat = 480         // terrain is generated this far right of the screen edge
     private let lateProgress: CGFloat = 0.75            // from this progress on, rocks come closer together
-    private let fourBeatChanceEarly: CGFloat = 0.7      // chance of a 4 beat gap before midSpeedTime (else 2)
-    private let twoBeatChanceMid: CGFloat = 0.7         // chance of a 2 beat gap until lateProgress (else 4)
-    private let twoBeatChanceLate: CGFloat = 0.9        // chance of a 2 beat gap after lateProgress (else 4)
+
+    /// Everything that makes one level different from another. The scene reads the values of the
+    /// current mode (see `tuning`). Eclipse, Blackout, One life and Sprint use the ADRIFT values.
+    /// midSpeedTime, maxSpeedTime, rock sizes, collision distances, the shield (2 points) and the damage
+    /// are the same for all levels. Rocks must not get larger: the terrain is only generated
+    /// `terrainLookahead` points past the screen edge.
+    struct LevelTuning {
+        let startSpeed: CGFloat       // points per second at the start of a run (0 s)
+        let midSpeed: CGFloat         // points per second at midSpeedTime
+        let maxSpeed: CGFloat         // top speed, reached at maxSpeedTime and kept after
+        let fourBeatEarly: CGFloat    // chance of a 4 beat gap before midSpeedTime (else 2)
+        let twoBeatMid: CGFloat       // chance of a 2 beat gap until lateProgress (else 4)
+        let twoBeatLate: CGFloat      // chance of a 2 beat gap after lateProgress (else 4)
+        let pairMid: CGFloat          // chance of a pair (second rock on the next beat), midSpeedTime to lateProgress
+        let pairLate: CGFloat         // the same after lateProgress
+        let largeRock: CGFloat        // chance that a rock is large
+        let minOpen: CGFloat          // smallest open space between ground and ceiling (part of the height)
+        let maxSlope: CGFloat         // steepest slope of the terrain (times segmentSpacing)
+        // Sections of 10: how many are ground only, ceiling only, both. The rest (to 10) is open space.
+        let groundSections: Int
+        let ceilingSections: Int
+        let bothSections: Int
+        let shieldRegen: CGFloat?     // seconds per regained shield point; nil = never
+
+        static let adrift = LevelTuning(
+            startSpeed: 900, midSpeed: 1100, maxSpeed: 1500,
+            fourBeatEarly: 0.7, twoBeatMid: 0.7, twoBeatLate: 0.9, pairMid: 0, pairLate: 0,
+            largeRock: 0.12, minOpen: 0.45, maxSlope: 0.9,
+            groundSections: 4, ceilingSections: 3, bothSections: 2, shieldRegen: 5)
+        static let astray = LevelTuning(
+            startSpeed: 1000, midSpeed: 1250, maxSpeed: 1600,
+            fourBeatEarly: 0.4, twoBeatMid: 0.85, twoBeatLate: 1.0, pairMid: 0, pairLate: 0,
+            largeRock: 0.15, minOpen: 0.42, maxSlope: 0.9,
+            groundSections: 3, ceilingSections: 3, bothSections: 3, shieldRegen: 8)
+        static let forsaken = LevelTuning(
+            startSpeed: 1100, midSpeed: 1400, maxSpeed: 1700,
+            fourBeatEarly: 0.2, twoBeatMid: 1.0, twoBeatLate: 1.0, pairMid: 0.2, pairLate: 0.3,
+            largeRock: 0.15, minOpen: 0.38, maxSlope: 0.9,
+            groundSections: 3, ceilingSections: 3, bothSections: 4, shieldRegen: nil)
+        static let comet = LevelTuning(
+            startSpeed: 1300, midSpeed: 1600, maxSpeed: 2000,
+            fourBeatEarly: 1.0, twoBeatMid: 0.3, twoBeatLate: 0.4, pairMid: 0, pairLate: 0,
+            largeRock: 0, minOpen: 0.45, maxSlope: 0.6,
+            groundSections: 4, ceilingSections: 3, bothSections: 1, shieldRegen: 5)
+    }
 
     // Blackout mode: speeds are these fractions of (distance to the right edge / time between two lights),
     // so a part of the tunnel is always lit before it reaches the ship. Never above the normal speeds.
@@ -58,6 +152,23 @@ final class GameScene: SKScene {
     private let lightStartEnd: CGFloat = 3.0            // minimum light has faded to 0 at this runTime
     private let crashLightTime: CGFloat = 0.4           // light rises to 1 after a crash
     private let dimLightLevel: CGFloat = 0.25           // constant light when SCREEN FLASHES is off
+
+    // Eclipse mode: dark for the whole run, lit only by the beam of the ship.
+    private let eclipseDarkAlpha: CGFloat = 0.70            // dark layer, backgrounds classic and calm
+    private let eclipseNightSkyDarkAlpha: CGFloat = 0.25    // dark layer, nightSky (already dark)
+    private let eclipseWallSaturation: CGFloat = 0.3
+    private let eclipseWallBrightness: CGFloat = 0.03
+    private let eclipseWallEdgeSaturation: CGFloat = 0.25
+    private let eclipseWallEdgeBrightness: CGFloat = 0.085
+    private let eclipseRockWhite: CGFloat = 0.95
+    private let eclipseBeamHalfAngles: [CGFloat] = [42, 23]  // degrees
+    private let eclipseBeamAlpha: CGFloat = 0.055            // each triangle
+    private let eclipseBeamFollow: CGFloat = 0.35            // share of the ship rotation the beam follows
+    private let eclipseNoseOffset: CGFloat = 12              // points from the ship center to its nose
+    private let eclipseGlowSize: CGFloat = 110
+    private let eclipseGlowAlpha: CGFloat = 0.35
+    private let eclipseGlowOffset: CGFloat = 12              // points in front of the ship center
+    private let eclipseBeamFadeTime: TimeInterval = 0.4      // beam fades out after a crash
 
     // Ghost race
     private let ghostLead: CGFloat = 60                 // the ghost flies this many points in front of the player
@@ -126,7 +237,6 @@ final class GameScene: SKScene {
     // Shield / life: two points. Small rock = 1, large rock = 2, walls = instant death.
     private let maxShield = 2
     private let largeObstacleRadius: CGFloat = 40
-    private let shieldRegenInterval: CGFloat = 5   // seconds per regained point
     private var shieldPoints = 2
     private var shieldRegenTimer: CGFloat = 0
     private let shieldHUD = SKNode()
@@ -134,17 +244,23 @@ final class GameScene: SKScene {
     private var shieldHUDBlocks: [SKShapeNode] = []
     private let shieldHUDDead = SKShapeNode()
 
-    // The game mode (set before startGame, back to .normal when going back to the lobby).
+    // The game mode (set before startGame, back to .adrift when going back to the lobby).
     // The HUD texts belong to a mode, so a change forces them to be written again.
-    private var mode: GameMode = .normal {
+    private var mode: GameMode = .adrift {
         didSet {
             if mode != oldValue {
                 shownScore = -1
                 shownBest = -1
+                updateEclipseVisibility()
             }
         }
     }
     private var isBlackout: Bool { mode == .blackout }
+    private var isEclipse: Bool { mode == .eclipse }
+    // Eclipse only: a constant dark layer, the light beam (two triangles) and a glow at the ship.
+    private let eclipseDark = SKSpriteNode(color: .black, size: .zero)
+    private let eclipseBeams: [SKShapeNode] = [SKShapeNode(), SKShapeNode()]
+    private let eclipseGlow = SKSpriteNode(color: .white, size: .zero)
     /// 0 = dark, 1 = full light. Worked out on every frame by `updateLight`.
     private var light: CGFloat = 1
     private var crashLightFrom: CGFloat = 1
@@ -155,15 +271,24 @@ final class GameScene: SKScene {
     private var blackoutSpeedBase: CGFloat {
         (size.width - size.width * 0.25) / CGFloat(2 * beatInterval)
     }
+    /// The values of the current mode. Only the levels astray, forsaken and comet differ from ADRIFT.
+    private var tuning: LevelTuning {
+        switch mode {
+        case .astray: .astray
+        case .forsaken: .forsaken
+        case .comet: .comet
+        case .adrift, .eclipse, .blackout, .oneLife, .sprint: .adrift
+        }
+    }
     // The speeds of the current mode.
     private var startSpeed: CGFloat {
-        isBlackout ? min(normalStartSpeed, blackoutStartFraction * blackoutSpeedBase) : normalStartSpeed
+        isBlackout ? min(tuning.startSpeed, blackoutStartFraction * blackoutSpeedBase) : tuning.startSpeed
     }
     private var midSpeed: CGFloat {
-        isBlackout ? min(normalMidSpeed, blackoutMidFraction * blackoutSpeedBase) : normalMidSpeed
+        isBlackout ? min(tuning.midSpeed, blackoutMidFraction * blackoutSpeedBase) : tuning.midSpeed
     }
     private var maxSpeed: CGFloat {
-        isBlackout ? min(normalMaxSpeed, blackoutMaxFraction * blackoutSpeedBase) : normalMaxSpeed
+        isBlackout ? min(tuning.maxSpeed, blackoutMaxFraction * blackoutSpeedBase) : tuning.maxSpeed
     }
 
     private var speedValue: CGFloat = 0
@@ -199,8 +324,8 @@ final class GameScene: SKScene {
     private let gameOverPanel = SKNode()
     private let goScore = SKLabelNode()
     private let goSub = SKLabelNode()
-    private let goSplits = SKLabelNode()       // Sprint: the split times of this run
-    private let goBestSplits = SKLabelNode()   // Sprint: the best time for each split
+    private let goMode = SKLabelNode()         // the name of the mode, small, at the top
+    private let goSplitTable = SKNode()        // Sprint: split times of this run and the best ones, as a small table
     private let goContinueButton = SKShapeNode()
     private let goContinueLabel = SKLabelNode()
     private let goGhostButton = SKShapeNode()
@@ -209,72 +334,35 @@ final class GameScene: SKScene {
     /// Set by the app so the landing screen can be shown again.
     var onReturnToLobby: (() -> Void)?
 
-    // Kept in memory (loaded once in setUp) and written to UserDefaults only when they change.
-    private var best = 0 {
-        didSet { if best != oldValue { UserDefaults.standard.set(best, forKey: "bestDistance") } }
-    }
-    // Blackout has its own values, kept in memory the same way.
-    private var blackoutBest = 0 {
-        didSet { if blackoutBest != oldValue { UserDefaults.standard.set(blackoutBest, forKey: "blackoutBestDistance") } }
-    }
-    private var blackoutLastCrashDistance = 0 {
-        didSet {
-            if blackoutLastCrashDistance != oldValue {
-                UserDefaults.standard.set(blackoutLastCrashDistance, forKey: "blackoutLastCrashDistance")
-            }
-        }
-    }
-    // One life has its own values too.
-    private var oneLifeBest = 0 {
-        didSet { if oneLifeBest != oldValue { UserDefaults.standard.set(oneLifeBest, forKey: "oneLifeBestDistance") } }
-    }
-    private var oneLifeLastCrashDistance = 0 {
-        didSet {
-            if oneLifeLastCrashDistance != oldValue {
-                UserDefaults.standard.set(oneLifeLastCrashDistance, forKey: "oneLifeLastCrashDistance")
-            }
-        }
-    }
+    // High score and last crash distance of every mode (meters). Kept in memory (loaded once in setUp)
+    // and written to UserDefaults only when a value changes. Sprint has neither: its result is a time.
+    private var bests: [GameMode: Int] = [:]
+    private var lastCrashes: [GameMode: Int] = [:]
     // Sprint: the best time in hundredths of a second (0 = no time yet).
     private var sprintBestTime = 0 {
         didSet { if sprintBestTime != oldValue { UserDefaults.standard.set(sprintBestTime, forKey: "sprintBestTime") } }
     }
+
+    private func setBest(_ value: Int, for mode: GameMode) {
+        guard let key = mode.bestKey, bests[mode, default: 0] != value else { return }
+        bests[mode] = value
+        UserDefaults.standard.set(value, forKey: key)
+    }
+
+    private func setLastCrash(_ value: Int, for mode: GameMode) {
+        guard let key = mode.lastCrashKey, lastCrashes[mode, default: 0] != value else { return }
+        lastCrashes[mode] = value
+        UserDefaults.standard.set(value, forKey: key)
+    }
+
     /// The high score and last crash distance of the current mode. Sprint has none (its result is a time).
     private var activeBest: Int {
-        get {
-            switch mode {
-            case .normal: best
-            case .blackout: blackoutBest
-            case .oneLife: oneLifeBest
-            case .sprint: 0
-            }
-        }
-        set {
-            switch mode {
-            case .normal: best = newValue
-            case .blackout: blackoutBest = newValue
-            case .oneLife: oneLifeBest = newValue
-            case .sprint: break
-            }
-        }
+        get { bests[mode, default: 0] }
+        set { setBest(newValue, for: mode) }
     }
     private var activeLastCrash: Int {
-        get {
-            switch mode {
-            case .normal: lastCrashDistance
-            case .blackout: blackoutLastCrashDistance
-            case .oneLife: oneLifeLastCrashDistance
-            case .sprint: 0
-            }
-        }
-        set {
-            switch mode {
-            case .normal: lastCrashDistance = newValue
-            case .blackout: blackoutLastCrashDistance = newValue
-            case .oneLife: oneLifeLastCrashDistance = newValue
-            case .sprint: break
-            }
-        }
+        get { lastCrashes[mode, default: 0] }
+        set { setLastCrash(newValue, for: mode) }
     }
     // Ghost race. `ghost` is the best recorded run (loaded once in setUp), `activeRace` is the copy
     // being raced right now (nil in normal runs) and `recording` is the run being recorded.
@@ -315,10 +403,6 @@ final class GameScene: SKScene {
     private let crashIndicator = SKNode()
     private let crashIndicatorLabel = SKLabelNode()
     private let metersPerPoint: CGFloat = 20   // matches `distance += speed * dt / 20`
-
-    private var lastCrashDistance = 0 {
-        didSet { if lastCrashDistance != oldValue { UserDefaults.standard.set(lastCrashDistance, forKey: "lastCrashDistance") } }
-    }
 
     // MARK: - Nodes
 
@@ -432,6 +516,12 @@ final class GameScene: SKScene {
     /// The rows; rebuilt every time the screen opens, so they always show the latest numbers.
     private let scoresContent = SKNode()
     private var isScoresOpen = false
+    /// One page per level and special mode (`GameMode.allCases`, in the order of the headers).
+    private var scoresPage = GameMode.adrift
+    /// Where the current touch on the high scores screen began (to tell a swipe from a tap).
+    private var scoresTouchStart: CGPoint?
+    /// Tap areas (in the panel's coordinates) that open a page: the dimmed names and the arrows.
+    private var scoresHeaders: [(page: GameMode, rect: CGRect, shift: Int)] = []
     /// Sprint: the best time (hundredths of a second) for each split, 0 = none yet.
     private var sprintBestSplits: [Int] = [] {
         didSet { if sprintBestSplits != oldValue { UserDefaults.standard.set(sprintBestSplits, forKey: "sprintBestSplits") } }
@@ -467,12 +557,10 @@ final class GameScene: SKScene {
     private func setUp() {
         anchorPoint = .zero
         view?.isMultipleTouchEnabled = false
-        best = UserDefaults.standard.integer(forKey: "bestDistance")
-        lastCrashDistance = UserDefaults.standard.integer(forKey: "lastCrashDistance")
-        blackoutBest = UserDefaults.standard.integer(forKey: "blackoutBestDistance")
-        blackoutLastCrashDistance = UserDefaults.standard.integer(forKey: "blackoutLastCrashDistance")
-        oneLifeBest = UserDefaults.standard.integer(forKey: "oneLifeBestDistance")
-        oneLifeLastCrashDistance = UserDefaults.standard.integer(forKey: "oneLifeLastCrashDistance")
+        for mode in GameMode.allCases {
+            if let key = mode.bestKey { bests[mode] = UserDefaults.standard.integer(forKey: key) }
+            if let key = mode.lastCrashKey { lastCrashes[mode] = UserDefaults.standard.integer(forKey: key) }
+        }
         sprintBestTime = UserDefaults.standard.integer(forKey: "sprintBestTime")
         sprintBestSplits = UserDefaults.standard.array(forKey: "sprintBestSplits") as? [Int] ?? []
         // The ghost is read from disk one time, here. No usable file means no ghost.
@@ -485,12 +573,10 @@ final class GameScene: SKScene {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.clearGhost()
-                self?.best = 0
-                self?.lastCrashDistance = 0
-                self?.blackoutBest = 0
-                self?.blackoutLastCrashDistance = 0
-                self?.oneLifeBest = 0
-                self?.oneLifeLastCrashDistance = 0
+                for mode in GameMode.allCases {
+                    self?.setBest(0, for: mode)
+                    self?.setLastCrash(0, for: mode)
+                }
                 self?.sprintBestTime = 0
                 self?.sprintBestSplits = []
                 self?.updateHUD()
@@ -645,6 +731,29 @@ final class GameScene: SKScene {
         darkness.isHidden = true
         cam.addChild(darkness)
 
+        // Eclipse: constant dark layer behind the walls (1) and rocks (3), in front of the background.
+        eclipseDark.zPosition = 0
+        eclipseDark.isHidden = true
+        cam.addChild(eclipseDark)
+        // The beam is in the scene (not on the ship, which has z 5): behind the walls, so they block the light.
+        for beam in eclipseBeams {
+            beam.fillColor = UIColor(white: 1, alpha: eclipseBeamAlpha)
+            beam.strokeColor = .clear
+            beam.lineWidth = 0
+            beam.blendMode = .alpha
+            beam.zPosition = 0.1
+            beam.isHidden = true
+            addChild(beam)
+        }
+        eclipseGlow.texture = glowTexture
+        eclipseGlow.size = CGSize(width: eclipseGlowSize, height: eclipseGlowSize)
+        eclipseGlow.color = .white
+        eclipseGlow.colorBlendFactor = 1
+        eclipseGlow.alpha = eclipseGlowAlpha
+        eclipseGlow.zPosition = 4.4
+        eclipseGlow.isHidden = true
+        addChild(eclipseGlow)
+
         buildShieldHUD()
         buildSettingsPanel()
         buildShipsPanel()
@@ -720,6 +829,23 @@ final class GameScene: SKScene {
             shield.run(blink, withKey: "blink")
             shieldHUD.run(blink, withKey: "blink")
         }
+
+        // With no shield left (not in One life, which never has one): the HUD frame blinks
+        // and the phone keeps pulsing until the shield is back or the run ends.
+        removeAction(forKey: "noShieldHaptic")
+        if shieldPoints == 0 && !dead && mode != .oneLife {
+            let blink = SKAction.repeatForever(SKAction.sequence([
+                SKAction.fadeAlpha(to: 0.15, duration: 0.2),
+                SKAction.fadeAlpha(to: 1, duration: 0.2)
+            ]))
+            shieldHUD.run(blink, withKey: "blink")
+            let generator = UIImpactFeedbackGenerator(style: .rigid)
+            let pulse = SKAction.repeatForever(SKAction.sequence([
+                SKAction.run { generator.impactOccurred() },
+                SKAction.wait(forDuration: 0.4)
+            ]))
+            run(pulse, withKey: "noShieldHaptic")
+        }
     }
 
     private func resetShield() {
@@ -749,7 +875,7 @@ final class GameScene: SKScene {
         updateShieldDisplay()
 
         shake = max(shake, CGFloat(6 * damage))
-        if Setting.flashes.isOn && !isBlackout {   // no full-screen flash in Blackout
+        if Setting.flashes.isOn && !isBlackout && !isEclipse {   // no full-screen flash in Blackout or Eclipse
             flash.removeAllActions()
             flash.alpha = 0.35
             flash.run(SKAction.fadeAlpha(to: 0, duration: 0.25))
@@ -1280,7 +1406,7 @@ final class GameScene: SKScene {
 
     /// Hundredths of a second as "47.82".
     private static func formatTime(_ hundredths: Int) -> String {
-        String(format: "%d.%02d", hundredths / 100, hundredths % 100)
+        GameMode.formatTime(hundredths)
     }
 
     private func layoutModesPanel() {
@@ -1389,55 +1515,185 @@ final class GameScene: SKScene {
         return label
     }
 
-    private func layoutScoresPanel() {
+    /// A white horizontal strip whose opacity follows `stops` (position 0...1, opacity), used as a mask.
+    private func scoresFadeTexture(stops: [(CGFloat, CGFloat)]) -> SKTexture {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 256, height: 4)).image { ctx in
+            let colors = stops.map { UIColor(white: 1, alpha: $0.1).cgColor } as CFArray
+            let locations = stops.map { $0.0 }
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locations) {
+                ctx.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 256, y: 0), options: [])
+            }
+        }
+        return SKTexture(image: image)
+    }
+
+    /// `shift`: how many steps the carousel just moved (0 = no animation).
+    private func layoutScoresPanel(shift: Int = 0) {
         scoresBackground.size = CGSize(width: size.width + 80, height: size.height + 80)
         scoresTitle.attributedText = spaced("HIGH SCORES", size: min(size.height * 0.1, 40), weight: .light)
-        scoresTitle.position = CGPoint(x: 0, y: size.height * 0.3)
+        scoresTitle.position = CGPoint(x: 0, y: size.height / 2 - 52)   // level with the close button
 
         let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
         scoresCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
         scoresCloseBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
 
-        // One row per mode: the name on the left, the number on the right.
         scoresContent.removeAllChildren()
-        let width = min(size.width * 0.6, 360)
-        let step = min(size.height * 0.1, 34)
-        var y = size.height * 0.14
-        let rows: [(String, String)] = [
-            ("NORMAL", scoreText(best)),
-            ("BLACKOUT", scoreText(blackoutBest)),
-            ("ONE LIFE", scoreText(oneLifeBest)),
-            ("SPRINT \(Int(sprintDistance)) M", sprintBestTime > 0 ? "\(GameScene.formatTime(sprintBestTime)) S" : "--")
-        ]
-        for (name, value) in rows {
-            scoresContent.addChild(scoresLabel(name, size: 13, weight: .bold, align: .left,
-                                               at: CGPoint(x: -width / 2, y: y)))
-            scoresContent.addChild(scoresLabel(value, size: 13, weight: .regular, align: .right,
-                                               at: CGPoint(x: width / 2, y: y)))
-            y -= step
+        scoresHeaders.removeAll()
+        let chrome = SKNode()   // the header and the arrows; the page below fades in on a change
+        scoresContent.addChild(chrome)
+
+        // Header: a carousel of the modes. It wraps around, so there are always modes on both sides.
+        // The open one is big and bright in the middle; towards the left and right edge the names get
+        // smaller, dimmer and blurrier (the blur is a second copy that a gradient mask fades in at the edges).
+        // `shift` is how many steps the carousel moved: the names slide from where they were.
+        let pages = GameMode.allCases
+        let index = pages.firstIndex(of: scoresPage) ?? 0
+        let headerY = size.height * 0.17
+        let stripWidth = min(size.width * 0.9, 820)
+        let stepX = stripWidth / 6
+        let scales: [CGFloat] = [1, 0.67, 0.6, 0.55, 0.5]
+        let alphas: [CGFloat] = [1, 0.7, 0.55, 0.4, 0]
+
+        func addStrip(to parent: SKNode) {
+            for offset in -4...4 {
+                let label = scoresLabel(pages[(index + offset + pages.count * 2) % pages.count].title, size: 18,
+                                        weight: .bold, align: .center, at: .zero)
+                let from = min(4, abs(offset + shift))
+                let to = abs(offset)
+                // The letter spacing adds an empty gap after the last letter; shift back by half of it, so the
+                // names are really centered and the left and right margins are equal.
+                let kernGap = 18 * 0.35 / 2
+                label.position = CGPoint(x: CGFloat(offset + shift) * stepX + kernGap * scales[from], y: 0)
+                label.setScale(scales[from])
+                label.alpha = alphas[from]
+                parent.addChild(label)
+                let duration: TimeInterval = shift == 0 ? 0 : 0.28
+                let move = SKAction.move(to: CGPoint(x: CGFloat(offset) * stepX + kernGap * scales[to], y: 0),
+                                         duration: duration)
+                let look = SKAction.group([.scale(to: scales[to], duration: duration),
+                                           .fadeAlpha(to: alphas[to], duration: duration)])
+                for action in [move, look] { action.timingMode = .easeInEaseOut }
+                label.run(.group([move, look]))
+            }
+        }
+        // Gradient masks: the sharp names fade out towards the edges, the blurred ones fade in there.
+        func addCrop(blur radius: CGFloat, curve: [(CGFloat, CGFloat)]) {
+            let crop = SKCropNode()
+            crop.position = CGPoint(x: 0, y: headerY)
+            // The mask is as wide as four steps each side of the middle; t = 0 is the middle, t = 1 the end.
+            // `curve` is the opacity of this layer at t (the same on both sides).
+            let stops = curve.reversed().map { (0.5 - $0.0 / 2, $0.1) } + curve.dropFirst().map { (0.5 + $0.0 / 2, $0.1) }
+            crop.maskNode = SKSpriteNode(texture: scoresFadeTexture(stops: stops),
+                                         size: CGSize(width: stripWidth + stepX * 2, height: 60))
+            if radius > 0 {
+                let effect = SKEffectNode()
+                effect.filter = CIFilter(name: "CIGaussianBlur", parameters: ["inputRadius": radius])
+                addStrip(to: effect)
+                crop.addChild(effect)
+            } else {
+                addStrip(to: crop)
+            }
+            chrome.addChild(crop)
+        }
+        // From the middle of the names next to the open one (t = 0.25) and out to the edge, the names get
+        // blurrier and blurrier: four layers (sharp, then more and more blur) that cross-fade into each other.
+        // A neighbor name spans about t = 0.16 ... 0.34, so its outer half is already visibly blurred.
+        addCrop(blur: 0, curve: [(0, 1), (0.25, 1), (0.32, 0), (1, 0)])
+        addCrop(blur: 1.2, curve: [(0, 0), (0.25, 0), (0.32, 1), (0.45, 0), (1, 0)])
+        addCrop(blur: 2.2, curve: [(0, 0), (0.32, 0), (0.45, 1), (0.65, 0), (1, 0)])
+        addCrop(blur: 3.5, curve: [(0, 0), (0.45, 0), (0.65, 1), (0.85, 0), (1, 0)])
+        addCrop(blur: 5, curve: [(0, 0), (0.65, 0), (0.85, 1), (1, 0)])
+        // Tap a name to go there.
+        for offset in -3...3 where offset != 0 {
+            scoresHeaders.append((pages[(index + offset + pages.count) % pages.count],
+                                  CGRect(x: CGFloat(offset) * stepX - stepX / 2, y: headerY - 22, width: stepX, height: 44),
+                                  offset))
         }
 
-        // The splits of the best sprint run, one column per split.
-        y -= step * 0.4
-        scoresContent.addChild(scoresLabel("BEST SPRINT SPLITS", size: 9, weight: .regular, alpha: 0.6,
-                                           align: .center, at: CGPoint(x: 0, y: y)))
+        // The big number (the page body) and the arrows share this height, on every page.
+        let bodyY = -size.height * 0.07
+
+        // Arrows at the left and right edges of the screen, level with the big number. They go one step.
+        let arrowInset = max(24, (view?.safeAreaInsets.left ?? 0) + 8) + 22
+        for (side, step) in [(CGFloat(-1), -1), (CGFloat(1), 1)] {
+            let arrow = scoresLabel(side < 0 ? "‹" : "›", size: 64, weight: .ultraLight, alpha: 0.85, align: .center,
+                                    at: CGPoint(x: side * (size.width / 2 - arrowInset), y: bodyY))
+            chrome.addChild(arrow)
+            scoresHeaders.append((pages[(index + step + pages.count) % pages.count],
+                                  CGRect(x: side * (size.width / 2 - arrowInset) - 36, y: bodyY - 60, width: 72, height: 120),
+                                  step))
+        }
+
+        // After a change the page itself fades in (this runs when the function ends, whichever way).
+        defer {
+            if shift != 0 {
+                for node in scoresContent.children where node !== chrome {
+                    node.alpha = 0
+                    node.run(.fadeAlpha(to: 1, duration: 0.28))
+                }
+            }
+        }
+
+        // The page: the best result big. Sprint shows its best time, with the best time of each split below.
+        let accent = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+        let bigSize = min(size.height * 0.2, 72)
+        let big = SKLabelNode()
+        big.horizontalAlignmentMode = .center
+        big.verticalAlignmentMode = .center
+        if scoresPage == .sprint {
+            big.attributedText = sprintBestTime > 0
+                ? styled([("\(GameScene.formatTime(sprintBestTime)) ", .white), ("S", accent)], size: bigSize, weight: .light)
+                : styled([("--", .white)], size: bigSize, weight: .light)
+        } else {
+            let meters = bests[scoresPage, default: 0]
+            big.attributedText = meters > 0
+                ? styled([("\(meters) ", .white), ("M", accent)], size: bigSize, weight: .light)
+                : styled([("--", .white)], size: bigSize, weight: .light)
+        }
+        big.position = CGPoint(x: 0, y: bodyY)
+        scoresContent.addChild(big)
+
+        guard scoresPage == .sprint else { return }
         let columnWidth = min(size.width * 0.8, 480) / CGFloat(sprintSplitMeters.count)
+        let splitsY = bodyY - size.height * 0.2   // keeps its distance to the time above
+        scoresContent.addChild(scoresLabel("BEST SPLITS", size: 9, weight: .regular, alpha: 0.6, align: .center,
+                                           at: CGPoint(x: 0, y: splitsY + 34)))
         for (i, meters) in sprintSplitMeters.enumerated() {
             let cx = (CGFloat(i) - CGFloat(sprintSplitMeters.count - 1) / 2) * columnWidth
             let time = i < sprintBestSplits.count && sprintBestSplits[i] > 0
                 ? GameScene.formatTime(sprintBestSplits[i]) : "--"
             scoresContent.addChild(scoresLabel("\(meters) M", size: 9, weight: .regular, alpha: 0.6,
-                                               align: .center, at: CGPoint(x: cx, y: y - step * 0.8)))
-            scoresContent.addChild(scoresLabel(time, size: 11, weight: .bold,
-                                               align: .center, at: CGPoint(x: cx, y: y - step * 1.5)))
+                                               align: .center, at: CGPoint(x: cx, y: splitsY + 8)))
+            scoresContent.addChild(scoresLabel(time, size: 12, weight: .bold,
+                                               align: .center, at: CGPoint(x: cx, y: splitsY - 12)))
         }
     }
 
-    private func scoreText(_ meters: Int) -> String { meters > 0 ? "\(meters) M" : "--" }
+    /// Touch handling for the high scores screen: a swipe changes the page, a tap on a header opens it.
+    private func endScoresTouch(at point: CGPoint) {
+        guard let start = scoresTouchStart else { return }
+        scoresTouchStart = nil
+        let dx = point.x - start.x
+        let pages = GameMode.allCases
+        if abs(dx) > 40, abs(dx) > abs(point.y - start.y) {
+            // Swipe left shows the next page, swipe right the previous one.
+            guard let index = pages.firstIndex(of: scoresPage) else { return }
+            // The carousel wraps around.
+            let step = dx < 0 ? 1 : -1
+            scoresPage = pages[(index + step + pages.count) % pages.count]
+            layoutScoresPanel(shift: step)
+        } else if let header = scoresHeaders.first(where: { $0.rect.contains(start) }),
+                  header.page != scoresPage {
+            scoresPage = header.page
+            layoutScoresPanel(shift: header.shift)
+        }
+    }
 
     /// Called from the landing screen's high scores icon.
     func openScores() {
         isScoresOpen = true
+        scoresPage = .adrift
+        scoresTouchStart = nil
         layoutScoresPanel()
         scoresPanel.isHidden = false
     }
@@ -1790,6 +2046,18 @@ final class GameScene: SKScene {
         cam.position = CGPoint(x: size.width / 2, y: size.height / 2)
         flash.size = CGSize(width: size.width + 80, height: size.height + 80)
         darkness.size = flash.size
+        eclipseDark.size = flash.size
+        // The beam paths are made once per layout: long triangles from the nose to the right.
+        let beamLength = 2 * size.width
+        for (beam, degrees) in zip(eclipseBeams, eclipseBeamHalfAngles) {
+            let angle = degrees * .pi / 180
+            let path = CGMutablePath()
+            path.move(to: .zero)
+            path.addLine(to: CGPoint(x: beamLength * cos(angle), y: beamLength * sin(angle)))
+            path.addLine(to: CGPoint(x: beamLength * cos(angle), y: -beamLength * sin(angle)))
+            path.closeSubpath()
+            beam.path = path
+        }
         let margin = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
         let rightMargin = max(24, (view?.safeAreaInsets.right ?? 0) + 8)
         scoreLabel.position = CGPoint(x: size.width / 2 - rightMargin, y: size.height / 2 - 40)
@@ -1817,6 +2085,7 @@ final class GameScene: SKScene {
 
     private func resetGame() {
         state = .ready
+        updateEclipseVisibility()
         canRestart = false
         // A run that is cut short leaves no ghost behind.
         recording = nil
@@ -1853,9 +2122,9 @@ final class GameScene: SKScene {
 
     /// Called when the player taps Play on the landing screen: shows the HUD and starts
     /// the run straight away (no second tap needed), switching to the game music.
-    func leaveLanding(mode: GameMode = .normal, ghostRace: Bool = false) {
+    func leaveLanding(mode: GameMode = .adrift, ghostRace: Bool = false) {
         self.mode = mode
-        isGhostRace = ghostRace && mode == .normal   // a ghost race is only possible in the normal mode
+        isGhostRace = ghostRace && mode == .adrift   // a ghost race is only possible in ADRIFT
         hasLeftLanding = true
         scoreLabel.isHidden = false
         bestLabel.isHidden = false
@@ -1865,6 +2134,7 @@ final class GameScene: SKScene {
 
     private func startGame() {
         state = .playing
+        updateEclipseVisibility()
         speedValue = startSpeed
         baseSpeedValue = startSpeed
         resetSprintState()
@@ -1878,14 +2148,14 @@ final class GameScene: SKScene {
         nextRockBeat = firstBeat(multipleOf: 4, atLeast: firstRockMinSeconds)
 
         // Race the ghost only if there is one that was flown on a screen of this size.
-        // The ghost belongs to the normal mode only.
-        if mode == .normal, isGhostRace, let ghost, ghost.hasSize(of: size) {
+        // The ghost belongs to ADRIFT only.
+        if mode == .adrift, isGhostRace, let ghost, ghost.hasSize(of: size) {
             beginRace(against: ghost)
         } else {
             activeRace = nil
             rocksHandedOver = true
             // Other modes are not recorded, so the saved ghost is never touched.
-            if mode == .normal { startRecording() } else { recording = nil }
+            if mode == .adrift { startRecording() } else { recording = nil }
         }
         recNextMeter = 0
         recPrevDistance = distance
@@ -2127,7 +2397,16 @@ final class GameScene: SKScene {
         applyTrailSetting()
         updateShieldDisplay(dead: true)
 
-        if Setting.flashes.isOn && !isBlackout {   // no full-screen flash in Blackout
+        if isEclipse {
+            // The glow goes at once, the beam fades out.
+            eclipseGlow.isHidden = true
+            for beam in eclipseBeams {
+                beam.removeAllActions()
+                beam.run(SKAction.fadeAlpha(to: 0, duration: eclipseBeamFadeTime))
+            }
+        }
+
+        if Setting.flashes.isOn && !isBlackout && !isEclipse {   // no full-screen flash in Blackout or Eclipse
             flash.removeAllActions()
             flash.alpha = 0.9
             flash.run(SKAction.fadeAlpha(to: 0, duration: 0.35))
@@ -2214,11 +2493,12 @@ final class GameScene: SKScene {
         gameOverPanel.isHidden = true
         cam.addChild(gameOverPanel)
 
-        for label in [goScore, goSub, goSplits, goBestSplits] {
+        for label in [goScore, goSub, goMode] {
             label.verticalAlignmentMode = .center
             label.horizontalAlignmentMode = .center
             gameOverPanel.addChild(label)
         }
+        goMode.alpha = 0.6
 
         // Two choices after a crash: keep playing a normal run, or race the ghost.
         for (button, label) in [(goContinueButton, goContinueLabel), (goGhostButton, goGhostLabel)] {
@@ -2242,13 +2522,17 @@ final class GameScene: SKScene {
         chevron.lineWidth = 2
         lobbyIcon.addChild(chevron)
         gameOverPanel.addChild(lobbyIcon)
+        gameOverPanel.addChild(goSplitTable)
     }
 
     private func layoutGameOverPanel() {
-        goScore.position = CGPoint(x: 0, y: size.height * 0.12)
-        goSub.position = CGPoint(x: 0, y: -size.height * 0.1)
-        goSplits.position = CGPoint(x: 0, y: -size.height * 0.155)
-        goBestSplits.position = CGPoint(x: 0, y: -size.height * 0.155 - 14)
+        // Sprint has a table of split times, so the result and the text under it move up to make room.
+        let hasSplits = mode == .sprint && splitTimes.contains(where: { $0 > 0 })
+        goScore.position = CGPoint(x: 0, y: size.height * (hasSplits ? 0.2 : 0.12))
+        goSub.position = CGPoint(x: 0, y: size.height * (hasSplits ? 0.03 : -0.1))
+        goMode.position = CGPoint(x: 0, y: size.height * 0.36)
+        goMode.attributedText = spaced(mode.title, size: 13, weight: .regular)
+        rebuildSplitTable(visible: hasSplits)
         layoutGameOverButtons()
         let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
         lobbyIcon.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
@@ -2272,9 +2556,9 @@ final class GameScene: SKScene {
         goGhostButton.position = CGPoint(x: 125, y: y)
     }
 
-    /// A ghost exists, was flown on this screen size, and this is the normal mode.
+    /// A ghost exists, was flown on this screen size, and this is ADRIFT.
     private var canRaceGhostNow: Bool {
-        guard mode == .normal, let ghost else { return false }
+        guard mode == .adrift, let ghost else { return false }
         return ghost.hasSize(of: size)
     }
 
@@ -2308,26 +2592,43 @@ final class GameScene: SKScene {
         presentGameOverPanel()
     }
 
-    /// One small line with split times, e.g. "500m 8.12   1000m 16.90 ...". 0 = no time ("--").
-    private func splitLine(title: String, times: [Int], color: UIColor) -> NSAttributedString? {
-        guard times.contains(where: { $0 > 0 }) else { return nil }
-        let text = title + zip(sprintSplitMeters, times)
-            .map { "\($0)m \($1 > 0 ? GameScene.formatTime($1) : "--")" }.joined(separator: "   ")
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        return NSAttributedString(string: text, attributes: [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
-            .foregroundColor: color,
-            .kern: 0.5,
-            .paragraphStyle: style
-        ])
+    /// A small table under the result: a header with the distances, one row with the times of this run
+    /// and one with the best time for each split. Splits not reached are "--".
+    private func rebuildSplitTable(visible: Bool) {
+        goSplitTable.removeAllChildren()
+        guard visible else { return }
+        let count = sprintSplitMeters.count
+        let columnWidth = min(size.width * 0.12, 70)
+        let titleX = -CGFloat(count) / 2 * columnWidth - 8   // row titles end just left of the first column
+        func add(_ text: String, size: CGFloat, weight: UIFont.Weight, alpha: CGFloat,
+                 x: CGFloat, y: CGFloat, align: SKLabelHorizontalAlignmentMode = .center) {
+            let label = SKLabelNode()
+            label.attributedText = NSAttributedString(string: text, attributes: [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight),
+                .foregroundColor: UIColor.white,
+                .kern: size * 0.15
+            ])
+            label.horizontalAlignmentMode = align
+            label.verticalAlignmentMode = .center
+            label.alpha = alpha
+            label.position = CGPoint(x: x, y: y)
+            goSplitTable.addChild(label)
+        }
+        let headerY = -size.height * 0.07, runY = -size.height * 0.12, bestY = -size.height * 0.17
+        add("TIME", size: 9, weight: .regular, alpha: 0.6, x: titleX, y: runY, align: .right)
+        add("BEST", size: 9, weight: .regular, alpha: 0.6, x: titleX, y: bestY, align: .right)
+        for (i, meters) in sprintSplitMeters.enumerated() {
+            let x = (CGFloat(i) - CGFloat(count - 1) / 2) * columnWidth
+            func time(_ times: [Int]) -> String {
+                i < times.count && times[i] > 0 ? GameScene.formatTime(times[i]) : "--"
+            }
+            add("\(meters) M", size: 9, weight: .regular, alpha: 0.6, x: x, y: headerY)
+            add(time(splitTimes), size: 12, weight: .semibold, alpha: i < splitTimes.count ? 1 : 0.4, x: x, y: runY)
+            add(time(sprintBestSplits), size: 11, weight: .regular, alpha: 0.55, x: x, y: bestY)
+        }
     }
 
     private func presentGameOverPanel() {
-        // Sprint (finished or crashed): the splits of this run, and the best time for each split.
-        goSplits.attributedText = mode == .sprint ? splitLine(title: "", times: splitTimes, color: .white) : nil
-        goBestSplits.attributedText = mode == .sprint
-            ? splitLine(title: "BEST  ", times: sprintBestSplits, color: UIColor(white: 1, alpha: 0.5)) : nil
         layoutGameOverPanel()
         scoreLabel.isHidden = true
         bestLabel.isHidden = true
@@ -2357,7 +2658,7 @@ final class GameScene: SKScene {
     private func returnToLobby() {
         hasLeftLanding = false
         isGhostRace = false
-        mode = .normal
+        mode = .adrift
         resetGame()
         MusicPlayer.shared.lobby()
         onReturnToLobby?()
@@ -2380,7 +2681,12 @@ final class GameScene: SKScene {
             return
         }
         if isScoresOpen {
-            if scoresCloseBox.frame.insetBy(dx: -16, dy: -16).contains(touch.location(in: cam)) { closeScores() }
+            let point = touch.location(in: cam)
+            if scoresCloseBox.frame.insetBy(dx: -16, dy: -16).contains(point) {
+                closeScores()
+            } else {
+                scoresTouchStart = point   // decided in touchesEnded: swipe or header tap
+            }
             return
         }
         if isAboutOpen {
@@ -2420,6 +2726,7 @@ final class GameScene: SKScene {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if isScoresOpen, let touch = touches.first { endScoresTouch(at: touch.location(in: cam)) }
         lastTouchY = nil
     }
 
@@ -2467,6 +2774,7 @@ final class GameScene: SKScene {
         updateShip(dt: dt)
         recordFlight()
         updateGhostShip(dt: dt)
+        updateEclipse()
         updateSpeedLines(speed: scrollSpeed, dt: dt)
         updateParallax(scrolled: scrollSpeed * step)
         updateObstacles(scrolled: scrollSpeed * step, dt: dt)
@@ -2572,10 +2880,10 @@ final class GameScene: SKScene {
             return
         }
 
-        // One shield point comes back every few seconds.
-        if mode != .oneLife && shieldPoints < maxShield {
+        // One shield point comes back every few seconds (never in FORSAKEN, never in One life).
+        if mode != .oneLife && shieldPoints < maxShield, let regenInterval = tuning.shieldRegen {
             shieldRegenTimer += dt
-            if shieldRegenTimer >= shieldRegenInterval {
+            if shieldRegenTimer >= regenInterval {
                 shieldRegenTimer = 0
                 shieldPoints += 1
                 updateShieldDisplay()
@@ -2691,11 +2999,12 @@ final class GameScene: SKScene {
     private func stepEdge(_ value: CGFloat, slope: inout CGFloat, run: inout Int,
                           lower: CGFloat, upper: CGFloat) -> CGFloat {
         // Outside the wanted band (a new section started): climb or drop quickly into it.
-        let steep = segmentSpacing * 0.9
+        let maxSlope = tuning.maxSlope
+        let steep = segmentSpacing * maxSlope
         if value < lower { return min(lower, value + steep) }
         if value > upper { return max(upper, value - steep) }
         if run <= 0 {
-            slope = CGFloat.random(in: -0.9...0.9) * segmentSpacing
+            slope = CGFloat.random(in: -maxSlope...maxSlope) * segmentSpacing
             run = Int.random(in: 2...6)
         }
         run -= 1
@@ -2713,7 +3022,7 @@ final class GameScene: SKScene {
     private func nextSegment(after last: Segment) -> Segment {
         let h = size.height
         // The open space between ground and ceiling never gets smaller than this.
-        let minOpen = max(shipRadius * 9, h * 0.45)
+        let minOpen = max(shipRadius * 9, h * tuning.minOpen)
 
         if sectionLeft <= 0 { startSection() }
         sectionLeft -= 1
@@ -2741,14 +3050,17 @@ final class GameScene: SKScene {
         let ceilBandNew = band(maxFraction: 0.24 + 0.1 * progress)
         let none = hidden...hidden
 
-        switch Int.random(in: 0..<10) {
-        case 0...3:     // ground only
+        // One number from 0 to 9: the first `groundSections` numbers are ground only, then ceiling only,
+        // then both, and the rest is open space (ADRIFT: 0-3, 4-6, 7-8, 9).
+        let t = tuning
+        let roll = Int.random(in: 0..<10)
+        if roll < t.groundSections {                                         // ground only
             floorBand = floorBandNew; ceilBand = none
-        case 4...6:     // ceiling only
+        } else if roll < t.groundSections + t.ceilingSections {              // ceiling only
             floorBand = none; ceilBand = ceilBandNew
-        case 7...8:     // both
+        } else if roll < t.groundSections + t.ceilingSections + t.bothSections {   // both
             floorBand = floorBandNew; ceilBand = ceilBandNew
-        default:        // open space
+        } else {                                                             // open space
             floorBand = none; ceilBand = none
         }
     }
@@ -2817,9 +3129,10 @@ final class GameScene: SKScene {
 
     private let shieldScale: CGFloat = 1.25
 
-    private func planObstacle(atX x: CGFloat) -> SpawnPlan {
+    /// `forceSmall`: the second rock of a pair (FORSAKEN) is always small.
+    private func planObstacle(atX x: CGFloat, forceSmall: Bool = false) -> SpawnPlan {
         // Large rocks are rare, big and wrapped in a shield; small rocks are small.
-        let isLarge = CGFloat.random(in: 0..<1) < 0.12
+        let isLarge = !forceSmall && CGFloat.random(in: 0..<1) < tuning.largeRock
         let rockRadius = isLarge ? CGFloat.random(in: 50...(58 + 14 * progress)) : CGFloat.random(in: 16...(22 + 8 * progress))
         // The shield counts as part of a large rock for room and collisions.
         let radius = isLarge ? rockRadius * shieldScale : rockRadius
@@ -2880,8 +3193,11 @@ final class GameScene: SKScene {
             shieldNode.lineJoin = .round
             shieldNode.zPosition = 0.2   // small, so it stays under the dark layer (z 3.5) in Blackout
             node.addChild(shieldNode)
-
-            // Warning mark above the rock while it is still on its way to the ship.
+        }
+        // Warning mark in front of the rock while it is still on its way to the ship. Large rocks have it;
+        // in COMET every rock has it, because a rock is on the screen for a very short time there.
+        // Small rocks get no orange shield line.
+        if isLarge || mode == .comet {
             let warning = SKLabelNode(text: "!")
             warning.name = "warning"
             warning.fontName = "AvenirNext-Heavy"
@@ -3018,6 +3334,38 @@ final class GameScene: SKScene {
         darkness.isHidden = value >= 0.999
     }
 
+    // MARK: - Eclipse light
+
+    /// Shows or hides the dark layer, the beam and the glow. Only Eclipse shows them; a crashed ship has
+    /// no glow and its beam fades out (see `crash`). Called when the mode changes, and from resetGame and startGame.
+    private func updateEclipseVisibility() {
+        let on = isEclipse
+        let crashed = state == .crashed
+        eclipseDark.isHidden = !on
+        eclipseDark.alpha = backgroundStyle == .nightSky ? eclipseNightSkyDarkAlpha : eclipseDarkAlpha
+        eclipseGlow.isHidden = !on || crashed
+        for beam in eclipseBeams {
+            beam.removeAllActions()
+            beam.alpha = 1
+            beam.isHidden = !on || crashed
+        }
+    }
+
+    /// Every frame: the dark layer follows the background style; the beam and glow follow the ship.
+    private func updateEclipse() {
+        guard isEclipse else { return }
+        eclipseDark.alpha = backgroundStyle == .nightSky ? eclipseNightSkyDarkAlpha : eclipseDarkAlpha
+        guard state != .crashed else { return }
+        let c = cos(ship.zRotation), s = sin(ship.zRotation)
+        let nose = CGPoint(x: ship.position.x + eclipseNoseOffset * c, y: ship.position.y + eclipseNoseOffset * s)
+        for beam in eclipseBeams {
+            beam.position = nose
+            beam.zRotation = eclipseBeamFollow * ship.zRotation
+        }
+        eclipseGlow.position = CGPoint(x: ship.position.x + eclipseGlowOffset * c,
+                                       y: ship.position.y + eclipseGlowOffset * s)
+    }
+
     // MARK: - Music clock and beats
 
     /// Keeps `musicTime` (position in the current loop of the song) in step with the game track.
@@ -3089,18 +3437,25 @@ final class GameScene: SKScene {
         distanceScrolled(upTo: runTime + CGFloat(seconds)) - distanceScrolled(upTo: runTime)
     }
 
-    /// How many beats until the rock after this one.
-    private func rockBeatGap() -> Int {
+    /// How many beats until the rock after the one that was just placed on `placedBeat`.
+    /// All rocks are on even beats, except the second rock of a pair (FORSAKEN) on the odd beat after one.
+    private func rockBeatGap(placedBeat: Int) -> Int {
+        // After the second rock of a pair: one beat, so the sequence is back on an even beat.
+        if placedBeat % 2 != 0 { return 1 }
+        let t = tuning
+        // A pair is possible from midSpeedTime on. Chance 0 (the other levels) rolls nothing.
+        let pairChance = runTime < midSpeedTime ? 0 : (progress < lateProgress ? t.pairMid : t.pairLate)
+        if pairChance > 0, CGFloat.random(in: 0..<1) < pairChance { return 1 }
         let roll = CGFloat.random(in: 0..<1)
-        if runTime < midSpeedTime { return roll < fourBeatChanceEarly ? 4 : 2 }
-        if progress < lateProgress { return roll < twoBeatChanceMid ? 2 : 4 }
-        return roll < twoBeatChanceLate ? 2 : 4
+        if runTime < midSpeedTime { return roll < t.fourBeatEarly ? 4 : 2 }
+        if progress < lateProgress { return roll < t.twoBeatMid ? 2 : 4 }
+        return roll < t.twoBeatLate ? 2 : 4
     }
 
     /// Moves `nextRockBeat` to the next even beat that is still ahead and far enough away
-    /// to appear off screen.
+    /// to appear off screen. Always gives an even beat: from an odd beat it starts at the even beat before it.
     private func skipToReachableBeat(spawnDistance: CGFloat) {
-        var beat = nextRockBeat
+        var beat = nextRockBeat - nextRockBeat % 2
         for _ in 0..<(beatsPerLoop / 2) {
             beat = (beat + 2) % beatsPerLoop
             let time = timeUntilBeat(beat)
@@ -3128,7 +3483,9 @@ final class GameScene: SKScene {
         guard rockDistance <= spawnDistance else { return }
 
         let x = ship.position.x + rockDistance
-        switch planObstacle(atX: x) {
+        // A rock on an odd beat is the second rock of a pair: always small.
+        let placedBeat = nextRockBeat
+        switch planObstacle(atX: x, forceSmall: placedBeat % 2 != 0) {
         case .rock(let rock):
             if recording != nil {
                 if recording?.firstRockTime == nil, recording?.rocks.isEmpty == true {
@@ -3138,8 +3495,10 @@ final class GameScene: SKScene {
             }
             makeObstacle(rock, atX: x, targetBeat: mode == .sprint ? nextRockBeat : nil)
             minNewRockCourseX = nil
-            nextRockBeat = (nextRockBeat + rockBeatGap()) % beatsPerLoop
-        case .noRoom: nextRockBeat = (nextRockBeat + 2) % beatsPerLoop
+            nextRockBeat = (placedBeat + rockBeatGap(placedBeat: placedBeat)) % beatsPerLoop
+        case .noRoom:
+            // No room on an odd beat: the next beat (even), not two beats on.
+            nextRockBeat = (placedBeat + (placedBeat % 2 != 0 ? 1 : 2)) % beatsPerLoop
         case .onScreen: skipToReachableBeat(spawnDistance: spawnDistance)
         }
     }
@@ -3358,11 +3717,17 @@ final class GameScene: SKScene {
         // Open, muted space; the terrain is dark with a lighter edge line.
         let rockEdge = UIColor(hue: hue, saturation: 0.35, brightness: 0.42, alpha: 1)
         // Blackout: lighter edges, because the player only has a short time to read the shapes.
-        let baseEdge = isBlackout ? GameScene.blend(rockEdge, .white, 0.5) : rockEdge
+        var baseEdge = isBlackout ? GameScene.blend(rockEdge, .white, 0.5) : rockEdge
+        // Eclipse: almost black walls; the near-miss flash still shows the edge for a short time.
+        if isEclipse {
+            baseEdge = UIColor(hue: hue, saturation: eclipseWallEdgeSaturation, brightness: eclipseWallEdgeBrightness, alpha: 1)
+        }
         let edge = edgeFlash > 0 ? GameScene.blend(baseEdge, .white, edgeFlash) : baseEdge
 
         backgroundColor = UIColor(hue: hue, saturation: 0.55, brightness: backgroundStyle == .nightSky ? 0.16 : 0.40, alpha: 1)
-        let fill = UIColor(hue: hue, saturation: 0.3, brightness: 0.17, alpha: 1)
+        let fill = isEclipse
+            ? UIColor(hue: hue, saturation: eclipseWallSaturation, brightness: eclipseWallBrightness, alpha: 1)
+            : UIColor(hue: hue, saturation: 0.3, brightness: 0.17, alpha: 1)
         for wall in [topWall, bottomWall] {
             wall.fillColor = fill
             wall.strokeColor = edge
@@ -3370,10 +3735,12 @@ final class GameScene: SKScene {
         for layer in parallaxLayers {
             layer.node.fillColor = UIColor(hue: hue, saturation: 0.55, brightness: layer.brightness, alpha: 1)
         }
-        let rockFill = UIColor(hue: hue, saturation: 0.3, brightness: 0.1, alpha: 1)
+        // Eclipse: solid white rocks, fill and edge, no glow.
+        let eclipseRock = UIColor(white: eclipseRockWhite, alpha: 1)
+        let rockFill = isEclipse ? eclipseRock : UIColor(hue: hue, saturation: 0.3, brightness: 0.1, alpha: 1)
         for obstacle in obstacles {
             obstacle.node.fillColor = rockFill
-            obstacle.node.strokeColor = edge
+            obstacle.node.strokeColor = isEclipse ? eclipseRock : edge
         }
         shipGlowColor = neon
         if trailConfig.style == .glow { trail.particleColor = neon }
