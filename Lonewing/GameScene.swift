@@ -39,9 +39,31 @@ enum GameMode: String, CaseIterable {
         case .comet: "OUTRUN THE SILENCE"
         case .blackout: "PULSING LIGHT"
         case .oneLife: "NO SHIELD"
-        case .sprint: "3000 M"
+        case .sprint: "\(lightYearsText(lightYears(Double(GameMode.sprintMeters), .sprint))) LY"
         }
     }
+
+    /// The length of Sprint in meters.
+    static let sprintMeters = 3000
+
+    /// One of the five levels (the journey), not a special mode.
+    var isLevel: Bool { GameMode.levels.contains(self) }
+
+    /// The level after this one; `nil` after the last level and for the special modes.
+    var nextLevel: GameMode? {
+        guard let index = GameMode.levels.firstIndex(of: self), index + 1 < GameMode.levels.count else { return nil }
+        return GameMode.levels[index + 1]
+    }
+
+    /// Light-years from home at the start of a level (0 for the special modes).
+    var journeyStart: Double {
+        guard let index = GameMode.levels.firstIndex(of: self) else { return 0 }
+        return Double(index) * GameMode.levelLightYears
+    }
+
+    /// Each level is a fifth of the journey.
+    static let levelLightYears: Double = 5200
+    static let journeyLightYears: Double = 26000
 
     /// The five levels, then the three special modes.
     static let levels: [GameMode] = [.adrift, .astray, .forsaken, .eclipse, .comet]
@@ -71,6 +93,52 @@ enum GameMode: String, CaseIterable {
     }
 }
 
+// MARK: - Journey scale (display only: the game itself counts meters)
+
+/// Light-years from home for a distance in meters. ADRIFT starts slowly and speeds up (squared), the
+/// other levels are linear within their fifth of the journey, the special modes are squared.
+/// The scale is not linear, so a difference must be made from two results, never from meters.
+func lightYears(_ meters: Double, _ mode: GameMode) -> Double {
+    let m = max(0, meters)   // distance is below 0 at the start of a ghost race
+    let length = Double(GameScene.levelLength)
+    switch mode {
+    case .adrift:
+        let part = min(m, length) / length
+        return GameMode.levelLightYears * part * part
+    case .astray, .forsaken, .eclipse, .comet:
+        return mode.journeyStart + GameMode.levelLightYears * min(m, length) / length
+    case .blackout, .oneLife, .sprint:
+        let part = m / 100
+        return part * part
+    }
+}
+
+/// The number of a light-year result: one decimal below 10 ("4.2"), else a whole number rounded down ("153").
+/// The small epsilon keeps floating-point errors from showing 5199 instead of 5200.
+func lightYearsText(_ value: Double) -> String {
+    let v = max(0, value) + 1e-6
+    if v < 10 {
+        let tenths = Int(v * 10)
+        return "\(tenths / 10).\(tenths % 10)"
+    }
+    return "\(Int(v))"
+}
+
+/// How far along the journey (0...100, rounded down). Only meaningful for the five levels.
+func journeyPercent(_ lightYears: Double) -> Int {
+    Int(lightYears * 100 / GameMode.journeyLightYears + 1e-6)
+}
+
+/// Real places in space, in light-years from home. The name shows when the ship passes it.
+let journeyPlaces: [(lightYears: Double, name: String)] = [
+    (4.2, "PROXIMA CENTAURI"), (25, "VEGA"), (66, "ALDEBARAN"), (153, "HYADES"), (250, "SPICA"),
+    (444, "PLEIADES"), (650, "HELIX NEBULA"), (980, "PTOLEMY CLUSTER"), (1267, "ORION NEBULA"),
+    (1800, "KEPLER-452B"), (2570, "RING NEBULA"), (4000, "BUTTERFLY NEBULA"), (5200, "LAGOON NEBULA"),
+    (6500, "CRAB NEBULA"), (7500, "CARINA NEBULA"), (10000, "MESSIER 22"), (11000, "CASSIOPEIA A"),
+    (13000, "MESSIER 71"), (15000, "MESSIER 10"), (16700, "47 TUCANAE"), (17000, "OMEGA CENTAURI"),
+    (20000, "WESTERLUND 2"), (22200, "MESSIER 62"), (25000, "HERCULES CLUSTER"), (26000, "MILKY WAY CENTER")
+]
+
 /// First playable step: a ship flies through an endless neon tunnel.
 /// Drag up and down anywhere on the screen to steer. Speed increases all the time.
 final class GameScene: SKScene {
@@ -83,6 +151,15 @@ final class GameScene: SKScene {
     private let dragSensitivity: CGFloat = 1.6    // 1.0 = ship follows finger exactly
     private let shipRadius: CGFloat = 8
     private let nearMissDistance: CGFloat = 14
+    /// Every level is a fifth of the journey and this long (meters). The ship that gets here completes the level.
+    static let levelLength: CGFloat = 7200
+    private var levelLength: CGFloat { GameScene.levelLength }
+    // The name of a place on the journey: fade in, stay, fade out (seconds), and its highest alpha.
+    private let placeFadeIn: TimeInterval = 0.15
+    private let placeHold: TimeInterval = 1.8
+    private let placeFadeOut: TimeInterval = 0.35
+    private let placeAlpha: CGFloat = 0.6
+    private let placeAlphaBlackout: CGFloat = 0.45
 
     // Music clock and rocks on the beat (GameMusic.m4a: 170 BPM, beats 0...499 are used in each loop)
     private let beatInterval: TimeInterval = 60.0 / 170.0
@@ -176,7 +253,7 @@ final class GameScene: SKScene {
     private let raceMinWait: TimeInterval = 0.5         // shortest flat lead-in before a race (seconds)
 
     // Sprint mode: fly sprintDistance meters as fast as possible. Skimming the ground or the ceiling gives a boost.
-    private let sprintDistance: CGFloat = 3000          // meters
+    private let sprintDistance = CGFloat(GameMode.sprintMeters)   // meters
     private let sprintBoostMax: CGFloat = 0.25          // extra speed at full boost (share of the normal speed)
     private let sprintSkimDistance: CGFloat = 36        // points to the ground/ceiling that count as skimming
     private let sprintBoostHold: CGFloat = 0.35         // seconds the boost stays active after moving away
@@ -249,8 +326,8 @@ final class GameScene: SKScene {
     private var mode: GameMode = .adrift {
         didSet {
             if mode != oldValue {
-                shownScore = -1
-                shownBest = -1
+                shownScore = ""
+                shownBest = ""
                 updateEclipseVisibility()
             }
         }
@@ -305,7 +382,7 @@ final class GameScene: SKScene {
     private var shownStreak = -1
     private var rockBoost: CGFloat = 0   // the part from hitting a small rock; `boost` is the larger of the two
     private var finishTimer: CGFloat = 0
-    private var finishedTime = 0   // hundredths of a second
+    private var finishedTime = 0   // Sprint only: hundredths of a second
     /// Sprint: the run time (hundredths of a second) at each of `sprintSplitMeters` passed so far in this run.
     private var splitTimes: [Int] = []
     private var distance: CGFloat = 0
@@ -318,12 +395,15 @@ final class GameScene: SKScene {
     private var edgeFlash: CGFloat = 0
     private var nearMissCooldown: CGFloat = 0
     private var isSetUp = false
+    /// The text of the CONTINUE button on the result screen (NEXT: ASTRAY after a completed level).
+    private var continueTitle = "CONTINUE"
     private var hasLeftLanding = false
 
     // Game over screen (drawn on the camera)
     private let gameOverPanel = SKNode()
     private let goScore = SKLabelNode()
     private let goSub = SKLabelNode()
+    private let goUnit = SKLabelNode()         // under the big number: "LIGHT-YEARS FROM HOME" (not in Sprint)
     private let goMode = SKLabelNode()         // the name of the mode, small, at the top
     private let goSplitTable = SKNode()        // Sprint: split times of this run and the best ones, as a small table
     private let goContinueButton = SKShapeNode()
@@ -386,8 +466,8 @@ final class GameScene: SKScene {
     private var resetScoreObserver: NSObjectProtocol?
     #endif
     // What the HUD labels currently show, so the text is only set when the numbers change.
-    private var shownScore = -1
-    private var shownBest = -1
+    private var shownScore = ""
+    private var shownBest = ""
 
     // Markers in the tunnel: the high score (trophy) and where the last run ended (cross).
     private let recordMarker = SKNode()
@@ -464,6 +544,8 @@ final class GameScene: SKScene {
     private let bestLabel = SKLabelNode(fontNamed: "Menlo")
     private let streakLabel = SKLabelNode(fontNamed: "Menlo-Bold")   // Sprint: near misses in a row
     private let streakBig = SKLabelNode(fontNamed: "Menlo-Bold")     // the same, large and dimmed in the middle
+    private let placeLabel = SKLabelNode()                           // the name of a place on the journey
+    private var nextPlaceIndex = 0                                   // the next place in `journeyPlaces`
     private let flash = SKSpriteNode(color: .white, size: .zero)
     private lazy var glowTexture: SKTexture = GameScene.makeGlowTexture()
     private lazy var squareTexture: SKTexture = GameScene.makeSquareTexture()
@@ -482,7 +564,11 @@ final class GameScene: SKScene {
 
     // About screen (opened from the "i" button on the landing screen)
     /// The text on the about screen. Fill it in here.
-    private let aboutText = ""
+    private let aboutText = """
+        THE TUNNEL FOLDS SPACE.
+        THE FARTHER YOU GO, THE MORE IT FOLDS.
+        THERE IS NO WAY TO TURN AROUND.
+        """
     /// Set by the landing screen so it can come back when the about screen closes.
     var onAboutClosed: (() -> Void)?
     private let aboutPanel = SKNode()
@@ -720,6 +806,14 @@ final class GameScene: SKScene {
         streakBig.isHidden = true
         cam.addChild(streakBig)
 
+        // The name of a place: one line near the bottom edge, behind the rocks (3) and the ship (5).
+        placeLabel.horizontalAlignmentMode = .center
+        placeLabel.verticalAlignmentMode = .center
+        placeLabel.zPosition = 2.5
+        placeLabel.alpha = 0
+        placeLabel.isHidden = true
+        cam.addChild(placeLabel)
+
         flash.alpha = 0
         flash.zPosition = 90
         flash.blendMode = .add
@@ -947,7 +1041,7 @@ final class GameScene: SKScene {
         return ring
     }
 
-    /// Small icon on the right edge with the meters left, shown while a marker is still ahead
+    /// Small icon on the right edge with the light-years left, shown while a marker is still ahead
     /// of the screen so the player can see it coming closer.
     private func buildIndicator(_ indicator: SKNode, label: SKLabelNode, color: UIColor, glyph: CGPath) {
         indicator.zPosition = 4
@@ -975,7 +1069,10 @@ final class GameScene: SKScene {
         indicator.isHidden = false
         let inset = max(34, (view?.safeAreaInsets.right ?? 0) + 24)
         indicator.position = CGPoint(x: size.width - inset, y: size.height / 2 + row * size.height * 0.14)
-        label.text = "\(Int(remaining.rounded(.up))) m"
+        // Light-years that remain: the difference of two results, because the scale is not linear.
+        let remainingLY = lightYears(Double(meters), mode) - lightYears(Double(distance), mode)
+        let text = "\(lightYearsText(remainingLY)) LY"
+        if label.text != text { label.text = text }
         // Fades in and grows slightly as the marker gets closer (full strength within 150 m).
         let closeness = 1 - min(1, max(0, (remaining - 150) / 450))
         indicator.alpha = 0.45 + 0.55 * closeness
@@ -1006,20 +1103,25 @@ final class GameScene: SKScene {
     }
 
     private func updateMarkers() {
-        let record = activeBest
+        // In a level, a marker at or past the end of the level is hidden: the finish flag is there instead.
+        let levelEnd = mode.isLevel ? Int(levelLength) : Int.max
+        let bestMeters = activeBest
+        let record = bestMeters >= levelEnd ? 0 : bestMeters
         positionMarker(recordMarker, atMeters: record)
         // Hide the crash marker when it would sit on top of the record.
         let crashed = activeLastCrash
-        let crashMeters = crashed == record ? 0 : crashed
+        let crashMeters = crashed == bestMeters || crashed >= levelEnd ? 0 : crashed
         positionMarker(crashMarker, atMeters: crashMeters)
 
         updateIndicator(recordIndicator, label: recordIndicatorLabel, atMeters: record, row: 1)
         updateIndicator(crashIndicator, label: crashIndicatorLabel, atMeters: crashMeters, row: -1)
 
-        // Sprint: the finish line, and the meters that remain. Meters 0 hides both in the other modes.
-        let finishMeters = mode == .sprint ? Int(sprintDistance) : 0
+        // The finish line and the light-years that remain: the end of a level, or Sprint. Meters 0 hides both
+        // in the other modes. Sprint shows its indicator always, a level only while the line is off screen.
+        let finishMeters = mode == .sprint ? Int(sprintDistance) : (mode.isLevel ? Int(levelLength) : 0)
         positionMarker(finishMarker, atMeters: finishMeters)
-        updateIndicator(finishIndicator, label: finishIndicatorLabel, atMeters: finishMeters, row: 0, always: true)
+        updateIndicator(finishIndicator, label: finishIndicatorLabel, atMeters: finishMeters, row: 0,
+                        always: mode == .sprint)
     }
 
     // MARK: - Ship selection
@@ -1384,7 +1486,7 @@ final class GameScene: SKScene {
 
     private func title(of kind: ModeKind) -> String {
         switch kind {
-        case .ghost: "RACE GHOST  \(ghost?.distance ?? 0) m"
+        case .ghost: "RACE GHOST  \(lightYearsText(lightYears(Double(ghost?.distance ?? 0), .adrift))) LY"
         case .blackout: "BLACKOUT"
         case .oneLife: "ONE LIFE"
         case .sprint: "SPRINT"
@@ -1399,8 +1501,8 @@ final class GameScene: SKScene {
         case .oneLife: "NO SHIELD"
         case .sprint:
             sprintBestTime > 0
-                ? "\(Int(sprintDistance)) M   BEST \(GameScene.formatTime(sprintBestTime)) S"
-                : "\(Int(sprintDistance)) M"
+                ? "\(GameMode.sprint.line)   BEST \(GameScene.formatTime(sprintBestTime)) S"
+                : GameMode.sprint.line
         }
     }
 
@@ -1430,6 +1532,10 @@ final class GameScene: SKScene {
             let row = i / 2
             let inRow = min(2, visible.count - row * 2)
             cell.label.attributedText = spaced(title(of: cell.kind), size: 13, weight: .bold)
+            // A long title (RACE GHOST with a big distance) shrinks to fit inside the button (240 wide).
+            cell.label.setScale(1)
+            let titleWidth = cell.label.frame.width
+            if titleWidth > 212 { cell.label.setScale(212 / titleWidth) }
             if let text = caption(of: cell.kind) {
                 cell.caption.attributedText = spaced(text, size: 9, weight: .regular)
             } else {
@@ -1646,8 +1752,9 @@ final class GameScene: SKScene {
                 : styled([("--", .white)], size: bigSize, weight: .light)
         } else {
             let meters = bests[scoresPage, default: 0]
+            let ly = lightYearsText(lightYears(Double(meters), scoresPage))
             big.attributedText = meters > 0
-                ? styled([("\(meters) ", .white), ("M", accent)], size: bigSize, weight: .light)
+                ? styled([("\(ly) ", .white), ("LY", accent)], size: bigSize, weight: .light)
                 : styled([("--", .white)], size: bigSize, weight: .light)
         }
         big.position = CGPoint(x: 0, y: bodyY)
@@ -1662,7 +1769,8 @@ final class GameScene: SKScene {
             let cx = (CGFloat(i) - CGFloat(sprintSplitMeters.count - 1) / 2) * columnWidth
             let time = i < sprintBestSplits.count && sprintBestSplits[i] > 0
                 ? GameScene.formatTime(sprintBestSplits[i]) : "--"
-            scoresContent.addChild(scoresLabel("\(meters) M", size: 9, weight: .regular, alpha: 0.6,
+            let header = "\(lightYearsText(lightYears(Double(meters), .sprint))) LY"
+            scoresContent.addChild(scoresLabel(header, size: 9, weight: .regular, alpha: 0.6,
                                                align: .center, at: CGPoint(x: cx, y: splitsY + 8)))
             scoresContent.addChild(scoresLabel(time, size: 12, weight: .bold,
                                                align: .center, at: CGPoint(x: cx, y: splitsY - 12)))
@@ -1706,13 +1814,14 @@ final class GameScene: SKScene {
 
     // MARK: - Settings screen
 
-    private func spaced(_ text: String, size: CGFloat, weight: UIFont.Weight) -> NSAttributedString {
+    private func spaced(_ text: String, size: CGFloat, weight: UIFont.Weight,
+                        color: UIColor = .white) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         style.lineSpacing = size * 0.9
         return NSAttributedString(string: text, attributes: [
             .font: UIFont.systemFont(ofSize: size, weight: weight),
-            .foregroundColor: UIColor.white,
+            .foregroundColor: color,
             .kern: size * 0.35,
             .paragraphStyle: style
         ])
@@ -2066,6 +2175,7 @@ final class GameScene: SKScene {
         streakBig.fontSize = min(size.height * 0.26, 110)
         streakBig.position = CGPoint(x: 0, y: size.height * 0.27)   // high up, not in front of the ship
         shieldHUD.position = CGPoint(x: -size.width / 2 + margin + 34, y: size.height / 2 - 34)
+        placeLabel.position = CGPoint(x: 0, y: -size.height / 2 + 28)
         layoutSettingsPanel()
         layoutShipsPanel()
         layoutScoresPanel()
@@ -2115,6 +2225,7 @@ final class GameScene: SKScene {
         shieldHUD.isHidden = !hasLeftLanding || mode == .oneLife   // no shield indicator in One life
         resetShield()
         gameOverPanel.isHidden = true
+        hidePlaceNameNow()
         updateHUD()
         MusicPlayer.shared.stopThrusters()
         if hasLeftLanding { MusicPlayer.shared.menu() }
@@ -2141,6 +2252,9 @@ final class GameScene: SKScene {
         distance = 0
         runTime = 0
         resetShield()
+        // The first place that is farther than the start of this run (0 LY, or the start of the level).
+        let startLightYears = lightYears(0, mode)
+        nextPlaceIndex = journeyPlaces.firstIndex { $0.lightYears > startLightYears } ?? journeyPlaces.count
         MusicPlayer.shared.game()
         MusicPlayer.shared.startThrusters()
         // The game track may only have started playing now: take its position straight away.
@@ -2364,8 +2478,11 @@ final class GameScene: SKScene {
         if reachedEnd {
             if !ghostDeathShown {
                 ghostDeathShown = true
+                // A ghost that completed the level did not crash: no red burst at the end of its path.
+                if race.distance != Int(levelLength) {
                 showGhostBurst(at: CGPoint(x: ship.position.x + ghostLead, y: race.flightY(atMeter: lastMeter)),
                                size: 2.4, color: UIColor(red: 1, green: 0.35, blue: 0.35, alpha: 1))
+                }
             }
             x = ship.position.x + (lastMeter - distance) * metersPerPoint
             ghostEndTimer += dt
@@ -2396,6 +2513,7 @@ final class GameScene: SKScene {
         ship.isHidden = true
         applyTrailSetting()
         updateShieldDisplay(dead: true)
+        fadeOutPlaceName()
 
         if isEclipse {
             // The glow goes at once, the beam fades out.
@@ -2445,6 +2563,33 @@ final class GameScene: SKScene {
     /// Sprint: the ship reached the finish line. The time is worked out from `runTime`, backing up the
     /// part of this frame that went past the line.
     private func finishRun() {
+        let exact = runTime - (distance - sprintDistance) * metersPerPoint / speedValue
+        finishedTime = Int((exact * 100).rounded())
+        let previousBest = sprintBestTime
+        let isNewBest = previousBest == 0 || finishedTime < previousBest
+        if isNewBest { sprintBestTime = finishedTime }
+
+        beginFinish { [weak self] in
+            guard let self else { return }
+            self.showFinished(time: self.finishedTime, previousBest: previousBest, isNewBest: isNewBest)
+        }
+    }
+
+    /// A level: the ship reached its end (`levelLength`). The best result is saved if it is better; the last
+    /// crash distance does not change. In ADRIFT a complete run can become the ghost.
+    private func completeLevel() {
+        recordFlight()   // while still playing: the recorded path then reaches the end of the level
+        let length = Int(levelLength)
+        if mode == .adrift { finishRecording(meters: length) }
+        if length > activeBest { activeBest = length }
+        let completed = mode
+        beginFinish { [weak self] in self?.showLevelComplete(mode: completed) }
+    }
+
+    /// What Sprint and a completed level have in common: the ship flies on by itself, the scroll slows down
+    /// (see `update`), the rocks fade out, the thrusters stop, the music gets quiet and the phone gives a
+    /// success pulse. `present` shows the result screen after `sprintResultDelay`.
+    private func beginFinish(present: @escaping () -> Void) {
         state = .finished
         canRestart = false
         boost = 0
@@ -2458,12 +2603,7 @@ final class GameScene: SKScene {
         lastTouchY = nil
         pendingDrag = 0
         ghostShip.isHidden = true
-
-        let exact = runTime - (distance - sprintDistance) * metersPerPoint / speedValue
-        finishedTime = Int((exact * 100).rounded())
-        let previousBest = sprintBestTime
-        let isNewBest = previousBest == 0 || finishedTime < previousBest
-        if isNewBest { sprintBestTime = finishedTime }
+        fadeOutPlaceName()
 
         // Rocks fade out, no new ones come.
         for obstacle in obstacles {
@@ -2471,6 +2611,7 @@ final class GameScene: SKScene {
         }
         obstacles.removeAll()
 
+        removeAction(forKey: "noShieldHaptic")   // no pulse on the result screen
         MusicPlayer.shared.stopThrusters()
         MusicPlayer.shared.menu()
         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -2480,10 +2621,61 @@ final class GameScene: SKScene {
             SKAction.wait(forDuration: sprintResultDelay),
             SKAction.run { [weak self] in
                 guard let self, self.state == .finished else { return }
-                self.showFinished(time: self.finishedTime, previousBest: previousBest, isNewBest: isNewBest)
+                present()
                 self.canRestart = true
             }
         ]))
+    }
+
+    // MARK: - Names of places
+
+    /// Shows the name of a place near the bottom edge: fades in, stays, fades out. A name that comes while
+    /// another one is still there replaces it at once.
+    private func showPlaceName(_ name: String) {
+        let gold = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+        let text = NSMutableAttributedString(attributedString: spaced(name, size: 15, weight: .bold))
+        if name == "MILKY WAY CENTER" {
+            text.addAttribute(.foregroundColor, value: gold, range: NSRange(location: 0, length: text.length))
+        }
+        placeLabel.removeAllActions()
+        placeLabel.attributedText = text
+        // Blackout: above the dark layer (3.5) but fainter, so a rock stays visible through the letters.
+        let highest = isBlackout ? placeAlphaBlackout : placeAlpha
+        placeLabel.zPosition = isBlackout ? 3.6 : 2.5
+        placeLabel.setScale(1)
+        let width = placeLabel.frame.width
+        let room = size.width * 0.8
+        if width > room { placeLabel.setScale(room / width) }
+        placeLabel.isHidden = false
+        placeLabel.run(.sequence([
+            .fadeAlpha(to: highest, duration: placeFadeIn),
+            .wait(forDuration: placeHold),
+            .fadeAlpha(to: 0, duration: placeFadeOut)
+        ]))
+    }
+
+    /// A crash or a finish: the name goes away quickly.
+    private func fadeOutPlaceName() {
+        placeLabel.removeAllActions()
+        placeLabel.run(.fadeAlpha(to: 0, duration: 0.2))
+    }
+
+    private func hidePlaceNameNow() {
+        placeLabel.removeAllActions()
+        placeLabel.alpha = 0
+        placeLabel.isHidden = true
+    }
+
+    /// Shows the next place when the ship reaches it. Only the next one is checked, not the whole list.
+    private func updatePlaces() {
+        guard state == .playing, nextPlaceIndex < journeyPlaces.count else { return }
+        let reached = lightYears(Double(distance), mode)
+        var latest: Int?
+        while nextPlaceIndex < journeyPlaces.count, reached >= journeyPlaces[nextPlaceIndex].lightYears {
+            latest = nextPlaceIndex
+            nextPlaceIndex += 1
+        }
+        if let latest { showPlaceName(journeyPlaces[latest].name) }
     }
 
     // MARK: - Game over screen
@@ -2493,7 +2685,7 @@ final class GameScene: SKScene {
         gameOverPanel.isHidden = true
         cam.addChild(gameOverPanel)
 
-        for label in [goScore, goSub, goMode] {
+        for label in [goScore, goSub, goUnit, goMode] {
             label.verticalAlignmentMode = .center
             label.horizontalAlignmentMode = .center
             gameOverPanel.addChild(label)
@@ -2530,6 +2722,9 @@ final class GameScene: SKScene {
         let hasSplits = mode == .sprint && splitTimes.contains(where: { $0 > 0 })
         goScore.position = CGPoint(x: 0, y: size.height * (hasSplits ? 0.2 : 0.12))
         goSub.position = CGPoint(x: 0, y: size.height * (hasSplits ? 0.03 : -0.1))
+        goUnit.position = CGPoint(x: 0, y: -size.height * 0.02)
+        // Long texts shrink instead of touching each other or the screen edge.
+        for label in [goScore, goSub, goUnit] { fit(label, toWidth: size.width * 0.9) }
         goMode.position = CGPoint(x: 0, y: size.height * 0.36)
         goMode.attributedText = spaced(mode.title, size: 13, weight: .regular)
         rebuildSplitTable(visible: hasSplits)
@@ -2540,15 +2735,30 @@ final class GameScene: SKScene {
     }
 
     /// Both buttons side by side, or only CONTINUE in the middle when there is no ghost to race.
+    private func fit(_ label: SKLabelNode, toWidth maxWidth: CGFloat) {
+        label.setScale(1)
+        let width = label.frame.width
+        if width > maxWidth { label.setScale(maxWidth / width) }
+    }
+
+    /// The same text without the empty gap that the letter spacing adds after the last letter,
+    /// so that centered text is really in the middle.
+    private func withoutTrailingKern(_ text: NSAttributedString) -> NSAttributedString {
+        let result = NSMutableAttributedString(attributedString: text)
+        if result.length > 0 { result.removeAttribute(.kern, range: NSRange(location: result.length - 1, length: 1)) }
+        return result
+    }
+
     private func layoutGameOverButtons() {
         let accent = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
         let canRaceGhost = canRaceGhostNow
         let rect = CGRect(x: -105, y: -22, width: 210, height: 44)
-        for (button, label, title) in [(goContinueButton, goContinueLabel, "CONTINUE"),
+        for (button, label, title) in [(goContinueButton, goContinueLabel, continueTitle),
                                        (goGhostButton, goGhostLabel, "RACE GHOST")] {
             button.path = CGPath(roundedRect: rect, cornerWidth: 22, cornerHeight: 22, transform: nil)
             button.strokeColor = accent
             label.attributedText = styled([(title, accent)], size: 13, weight: .semibold)
+            fit(label, toWidth: 190)
         }
         goGhostButton.isHidden = !canRaceGhost
         let y = -size.height * 0.3
@@ -2556,9 +2766,9 @@ final class GameScene: SKScene {
         goGhostButton.position = CGPoint(x: 125, y: y)
     }
 
-    /// A ghost exists, was flown on this screen size, and this is ADRIFT.
+    /// A ghost exists, was flown on this screen size, and this is ADRIFT (and the level is not complete).
     private var canRaceGhostNow: Bool {
-        guard mode == .adrift, let ghost else { return false }
+        guard mode == .adrift, state != .finished, let ghost else { return false }
         return ghost.hasSize(of: size)
     }
 
@@ -2583,6 +2793,8 @@ final class GameScene: SKScene {
         let accent = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
         goScore.attributedText = styled([("\(GameScene.formatTime(time)) ", .white), ("S", accent)],
                                         size: min(size.height * 0.22, 90), weight: .light)
+        goUnit.isHidden = true
+        continueTitle = "CONTINUE"
         if isNewBest {
             goSub.attributedText = styled([("new best time!", accent)], size: 16, weight: .regular)
         } else {
@@ -2622,7 +2834,8 @@ final class GameScene: SKScene {
             func time(_ times: [Int]) -> String {
                 i < times.count && times[i] > 0 ? GameScene.formatTime(times[i]) : "--"
             }
-            add("\(meters) M", size: 9, weight: .regular, alpha: 0.6, x: x, y: headerY)
+            add("\(lightYearsText(lightYears(Double(meters), .sprint))) LY", size: 9, weight: .regular, alpha: 0.6,
+                x: x, y: headerY)
             add(time(splitTimes), size: 12, weight: .semibold, alpha: i < splitTimes.count ? 1 : 0.4, x: x, y: runY)
             add(time(sprintBestSplits), size: 11, weight: .regular, alpha: 0.55, x: x, y: bestY)
         }
@@ -2638,19 +2851,52 @@ final class GameScene: SKScene {
 
     private func showGameOver(score: Int, previousBest: Int, isNewBest: Bool) {
         let accent = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
-        goScore.attributedText = styled([("\(score) ", .white), ("M", accent)],
-                                        size: min(size.height * 0.22, 90), weight: .light)
+        let bigSize = min(size.height * 0.22, 90)
+        let ly = lightYears(Double(score), mode)
+        continueTitle = "CONTINUE"
         if mode == .sprint {
             // No time without a finish: show how far the finish line was.
-            let left = max(0, Int(sprintDistance) - score)
-            goSub.attributedText = styled([("\(left)", .white), ("M", accent),
+            goScore.attributedText = styled([("\(lightYearsText(ly)) ", .white), ("LY", accent)],
+                                            size: bigSize, weight: .light)
+            goUnit.isHidden = true
+            let left = lightYears(Double(sprintDistance), .sprint) - ly
+            goSub.attributedText = styled([(lightYearsText(left) + " ", .white), ("LY", accent),
                                            (" to the finish", .white)], size: 16, weight: .regular)
-        } else if isNewBest {
-            goSub.attributedText = styled([("new high score!", accent)], size: 16, weight: .regular)
         } else {
-            goSub.attributedText = styled([("\(previousBest - score)", .white), ("M", accent),
-                                           (" to your high score!", .white)], size: 16, weight: .regular)
+            goScore.attributedText = withoutTrailingKern(styled([(lightYearsText(ly), .white)],
+                                                                size: bigSize, weight: .light))
+            var unit = "LIGHT-YEARS FROM HOME"
+            if mode.isLevel { unit += "  ·  \(journeyPercent(ly))%" }
+            goUnit.attributedText = withoutTrailingKern(spaced(unit, size: 11, weight: .regular, color: accent))
+            goUnit.isHidden = false
+            if isNewBest {
+                goSub.attributedText = styled([("new high score!", accent)], size: 16, weight: .regular)
+            } else {
+                // The difference of two results in light-years (the scale is not linear).
+                let missing = lightYears(Double(previousBest), mode) - ly
+                goSub.attributedText = styled([(lightYearsText(missing) + " ", .white), ("LY", accent),
+                                               (" to your high score!", .white)], size: 16, weight: .regular)
+            }
         }
+        presentGameOverPanel()
+    }
+
+    /// Result of a completed level: how much of the way to the center of the Milky Way is done.
+    private func showLevelComplete(mode completed: GameMode) {
+        let accent = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+        let ly = lightYears(Double(levelLength), completed)
+        goScore.attributedText = withoutTrailingKern(styled([("\(journeyPercent(ly))%", .white)],
+                                                            size: min(size.height * 0.22, 90), weight: .light))
+        let unit = completed == .comet ? "YOU REACHED THE MILKY WAY CENTER" : "OF THE WAY TO THE MILKY WAY CENTER"
+        goUnit.attributedText = withoutTrailingKern(spaced(unit, size: 11, weight: .regular, color: accent))
+        goUnit.isHidden = false
+        var parts: [(String, UIColor)] = []
+        if completed == .adrift, let place = journeyPlaces.first(where: { abs($0.lightYears - ly) < 0.5 }) {
+            parts.append(("\(place.name)  ·  ", .white))
+        }
+        parts += [(lightYearsText(ly) + " ", .white), ("LY", accent), (" from home", .white)]
+        goSub.attributedText = styled(parts, size: 16, weight: .regular)
+        continueTitle = completed.nextLevel.map { "NEXT: \($0.title)" } ?? "CONTINUE"
         presentGameOverPanel()
     }
 
@@ -2706,9 +2952,18 @@ final class GameScene: SKScene {
             } else {
                 // CONTINUE (or a tap anywhere else) starts a normal run; RACE GHOST races the ghost.
                 let point = touch.location(in: cam)
-                let wantsGhost = !goGhostButton.isHidden
-                    && goGhostButton.frame.insetBy(dx: -12, dy: -12).contains(point)
-                isGhostRace = wantsGhost
+                if state == .finished, mode.isLevel {
+                    // A completed level: the next level starts (after COMET, COMET again).
+                    isGhostRace = false
+                    if let next = mode.nextLevel {
+                        mode = next
+                        UserDefaults.standard.set(next.rawValue, forKey: "landing.mode")   // the lobby shows it later
+                    }
+                } else {
+                    let wantsGhost = !goGhostButton.isHidden
+                        && goGhostButton.frame.insetBy(dx: -12, dy: -12).contains(point)
+                    isGhostRace = wantsGhost
+                }
                 resetGame()
                 startGame()
                 lastTouchY = touch.location(in: view).y
@@ -2761,7 +3016,12 @@ final class GameScene: SKScene {
                     recordBestSplit(at: splitTimes.count - 1, time: time)
                 }
                 if distance >= sprintDistance { finishRun() }
+            } else if mode.isLevel, distance >= levelLength {
+                // The end of the level: no collision check in this frame.
+                distance = levelLength
+                completeLevel()
             }
+            updatePlaces()
         }
         var scrollSpeed = state == .crashed ? speedValue * 0.15 : speedValue
         if state == .finished {
@@ -3800,25 +4060,30 @@ final class GameScene: SKScene {
             }
             // The run time with one decimal, and the best time (0 = none).
             let tenths = state == .finished ? finishedTime / 10 : max(0, Int(runTime * 10))
-            if tenths != shownScore {
-                shownScore = tenths
-                scoreLabel.text = "\(tenths / 10).\(tenths % 10) s"
+            let scoreText = "\(tenths / 10).\(tenths % 10) s"
+            if scoreText != shownScore {
+                shownScore = scoreText
+                scoreLabel.text = scoreText
             }
-            if sprintBestTime != shownBest {
-                shownBest = sprintBestTime
-                bestLabel.text = sprintBestTime > 0 ? "BEST \(GameScene.formatTime(sprintBestTime)) s" : "BEST --"
+            let bestText = sprintBestTime > 0 ? "BEST \(GameScene.formatTime(sprintBestTime)) s" : "BEST --"
+            if bestText != shownBest {
+                shownBest = bestText
+                bestLabel.text = bestText
             }
             return
         }
-        let score = max(0, Int(distance))
-        if score != shownScore {
-            shownScore = score
-            scoreLabel.text = "\(score) m"
+        // Light-years. They can change inside one meter, so the text itself is compared.
+        let scoreText = "\(lightYearsText(lightYears(Double(distance), mode))) LY"
+        if scoreText != shownScore {
+            shownScore = scoreText
+            scoreLabel.text = scoreText
         }
-        let shownBestNow = activeBest
-        if shownBestNow != shownBest {
-            shownBest = shownBestNow
-            bestLabel.text = "BEST \(shownBestNow) m"
+        // 0 meters is not 0 LY in most levels: no best result shows "--".
+        let best = activeBest
+        let bestText = best > 0 ? "BEST \(lightYearsText(lightYears(Double(best), mode))) LY" : "BEST --"
+        if bestText != shownBest {
+            shownBest = bestText
+            bestLabel.text = bestText
         }
     }
 
