@@ -66,7 +66,7 @@ struct LandingView: View {
     @State private var pulse = false
     /// The picked mode; remembered so the lobby shows it again after a run.
     @AppStorage("landing.mode") private var selectedMode = GameMode.adrift
-    /// The best result of each mode as text ("BEST 1240 M"); a mode without a result has no entry.
+    /// The best result of each mode as text ("BEST 153 LY"); a mode without a result has no entry.
     /// Read from UserDefaults when the screen appears (and after a reset), never while playing.
     @State private var results = LandingView.loadResults()
     /// How the last pick happened: 0 = a normal move, +1 / -1 = through the black hole past the last / first mode.
@@ -176,7 +176,11 @@ struct LandingView: View {
                 if time > 0 { results[mode] = "BEST \(GameMode.formatTime(time)) S" }
             } else if let key = mode.bestKey {
                 let meters = defaults.integer(forKey: key)
-                if meters > 0 { results[mode] = "BEST \(meters) M" }
+                if mode.isLevel && meters >= Int(GameScene.levelLength) {
+                    results[mode] = "COMPLETE"
+                } else if meters > 0 {
+                    results[mode] = "BEST \(lightYearsText(lightYears(Double(meters), mode))) LY"
+                }
             }
         }
         return results
