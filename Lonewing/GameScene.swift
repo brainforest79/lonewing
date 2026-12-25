@@ -63,16 +63,39 @@ enum GameMode: String, CaseIterable {
         return (GameMode.levels[index - 1], GameMode.unlockLightYears[index - 1])
     }
 
-    /// Whether the player may play this mode, from the saved best result of the previous level.
+    /// UserDefaults key that remembers a level as unlocked for good ("unlocked.astray", ...).
+    var unlockedKey: String { "unlocked.\(rawValue)" }
+
+    /// Whether the player may play this mode: it was saved as unlocked (see `migrateUnlocks`), or the saved best
+    /// result in ANY level reaches the limit on the current scale.
     var isUnlocked: Bool {
-        guard let requirement = unlockRequirement, let key = requirement.previous.bestKey else { return true }
-        let meters = UserDefaults.standard.integer(forKey: key)
-        return lightYears(Double(meters), requirement.previous) + 1e-6 >= requirement.lightYears
+        guard let requirement = unlockRequirement else { return true }
+        if UserDefaults.standard.bool(forKey: unlockedKey) { return true }
+        return GameMode.levels.contains { level in
+            guard let key = level.bestKey else { return false }
+            let meters = UserDefaults.standard.integer(forKey: key)
+            return lightYears(Double(meters), level) + 1e-6 >= requirement.lightYears
+        }
     }
 
-    /// Text for a locked level, e.g. "REACH 5200 LY IN ADRIFT".
+    /// One time only (call at the start of the app, before the landing screen reads the levels): the scale
+    /// from meters to light-years got a slow start, so the same saved meters now give fewer LY. A level that
+    /// was open with the OLD linear scale (LY = 26000 * meters / 36000, best of any level) is saved as unlocked, so it stays open.
+    static func migrateUnlocks() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: "unlocksMigrated") else { return }
+        // The best of any level counts (the unlock can happen from any level).
+        let bestMeters = levels.compactMap(\.bestKey).map { Double(defaults.integer(forKey: $0)) }.max() ?? 0
+        let oldLightYears = journeyLightYears * bestMeters / Double(GameScene.levelLength)
+        for (index, level) in levels.enumerated() where index > 0 {
+            if oldLightYears + 1e-6 >= unlockLightYears[index - 1] { defaults.set(true, forKey: level.unlockedKey) }
+        }
+        defaults.set(true, forKey: "unlocksMigrated")
+    }
+
+    /// Text for a locked level, e.g. "REACH 5200 LY TO UNLOCK".
     var unlockText: String? {
-        unlockRequirement.map { "REACH \(Int($0.lightYears)) LY IN \($0.previous.title)" }
+        unlockRequirement.map { "REACH \(Int($0.lightYears)) LY TO UNLOCK" }
     }
 
     /// The five levels, then the three special modes.
@@ -105,18 +128,48 @@ enum GameMode: String, CaseIterable {
 
 // MARK: - Journey scale (display only: the game itself counts meters)
 
-/// Light-years from home for a distance in meters. The five levels are linear and all start at 0 LY
-/// (the whole journey, 26000 LY, is `levelLength` meters); the special modes are squared.
-/// The special modes are not linear, so a difference must be made from two results, never from meters.
+/// The scale of the five levels. They all start at 0 LY and end at 26000 LY (`levelLength` meters), but the
+/// start is slow: below `slowStartMeters` the LY grow with the cube of the meters (the rate starts at 0), after
+/// that they are linear. Both parts have the same value and rate at `slowStartMeters`, so there is no jump.
+/// `lightYears` and `GameMode.meters(forLightYears:)` must always be changed together.
+private enum JourneyScale {
+    static let length = Double(GameScene.levelLength)        // L
+    static let slowStart = Double(GameScene.slowStartMeters) // K
+    /// LY per meter after the slow start.
+    static let rate = GameMode.journeyLightYears / (length - 2 * slowStart / 3)   // V
+    /// The LY at the end of the slow start.
+    static let slowStartLightYears = rate * slowStart / 3
+}
+
+/// Light-years from home for a distance in meters. The five levels all start at 0 LY with a slow start
+/// (see `JourneyScale`) and reach 26000 LY at `levelLength` meters; the special modes are squared.
+/// The scale is not linear, so a difference must be made from two results, never from meters.
 func lightYears(_ meters: Double, _ mode: GameMode) -> Double {
     let m = max(0, meters)   // distance is below 0 at the start of a ghost race
-    let length = Double(GameScene.levelLength)
     switch mode {
     case .adrift, .astray, .forsaken, .eclipse, .comet:
-        return GameMode.journeyLightYears * min(m, length) / length
+        let m = min(m, JourneyScale.length)
+        let k = JourneyScale.slowStart
+        if m < k { return JourneyScale.rate * m * m * m / (3 * k * k) }
+        return JourneyScale.rate * (m - 2 * k / 3)
     case .blackout, .oneLife, .sprint:
         let part = m / 100
         return part * part
+    }
+}
+
+extension GameMode {
+    /// The distance in meters for a number of light-years: the exact inverse of `lightYears(_:_:)` (not limited
+    /// to the length of a level).
+    func meters(forLightYears ly: Double) -> Double {
+        switch self {
+        case .adrift, .astray, .forsaken, .eclipse, .comet:
+            let k = JourneyScale.slowStart
+            if ly < JourneyScale.slowStartLightYears { return cbrt(3 * k * k * ly / JourneyScale.rate) }
+            return ly / JourneyScale.rate + 2 * k / 3
+        case .blackout, .oneLife, .sprint:
+            return 100 * ly.squareRoot()
+        }
     }
 }
 
@@ -152,15 +205,17 @@ final class GameScene: SKScene {
 
     // MARK: - Tuning (change these values to test the feel)
 
-    private let segmentSpacing: CGFloat = 32      // distance between tunnel points
-    private let midSpeedTime: CGFloat = 11.3      // seconds into the run when midSpeed is reached
-    private let maxSpeedTime: CGFloat = 66        // seconds into the run when maxSpeed is reached
+    private let segmentSpacing: CGFloat = CourseRules.segmentSpacing      // distance between tunnel points
+    private let midSpeedTime: CGFloat = CourseRules.midSpeedTime      // seconds into the run when midSpeed is reached
+    private let maxSpeedTime: CGFloat = CourseRules.maxSpeedTime        // seconds into the run when maxSpeed is reached
     private let dragSensitivity: CGFloat = 1.6    // 1.0 = ship follows finger exactly
-    private let shipRadius: CGFloat = 8
+    private let shipRadius: CGFloat = CourseRules.shipRadius
     private let nearMissDistance: CGFloat = 14
-    /// The end of a run in a level (meters): the Milky Way center, 26000 LY (7200 m = 5200 LY, linear).
+    /// The end of a run in a level (meters): the Milky Way center, 26000 LY (7920 m = 5200 LY).
     /// The run goes on until the ship crashes or gets here.
     static let levelLength: CGFloat = 36000
+    /// The first meters of a level count the light-years slowly (30 s in ADRIFT); see `JourneyScale`.
+    static let slowStartMeters: CGFloat = 1350
     private var levelLength: CGFloat { GameScene.levelLength }
     // The name of a place on the journey: fade in, stay, fade out (seconds), and its highest alpha.
     private let placeSlideTime: TimeInterval = 0.8   // the name slides from the middle to the corner
@@ -170,59 +225,14 @@ final class GameScene: SKScene {
     private let placeAlphaBlackout: CGFloat = 0.45
 
     // Music clock and rocks on the beat (GameMusic.m4a: 170 BPM, beats 0...499 are used in each loop)
-    private let beatInterval: TimeInterval = 60.0 / 170.0
-    private let beatsPerLoop = 500
+    private let beatInterval: TimeInterval = CourseRules.beatInterval
+    private let beatsPerLoop = CourseRules.beatsPerLoop
     private let musicSnapThreshold: TimeInterval = 0.1  // bigger difference to the track: jump to the track
     private let musicCorrection: TimeInterval = 0.1     // smaller difference: fix this share per frame
     private let firstRockMinSeconds: TimeInterval = 2   // the first rock is at least this far away
-    private let rockSpawnOffset: CGFloat = 360          // rocks appear this far right of the screen edge
-    private let terrainLookahead: CGFloat = 480         // terrain is generated this far right of the screen edge
-    private let lateProgress: CGFloat = 0.75            // from this progress on, rocks come closer together
-
-    /// Everything that makes one level different from another. The scene reads the values of the
-    /// current mode (see `tuning`). Eclipse, Blackout, One life and Sprint use the ADRIFT values.
-    /// midSpeedTime, maxSpeedTime, rock sizes, collision distances, the shield (2 points) and the damage
-    /// are the same for all levels. Rocks must not get larger: the terrain is only generated
-    /// `terrainLookahead` points past the screen edge.
-    struct LevelTuning {
-        let startSpeed: CGFloat       // points per second at the start of a run (0 s)
-        let midSpeed: CGFloat         // points per second at midSpeedTime
-        let maxSpeed: CGFloat         // top speed, reached at maxSpeedTime and kept after
-        let fourBeatEarly: CGFloat    // chance of a 4 beat gap before midSpeedTime (else 2)
-        let twoBeatMid: CGFloat       // chance of a 2 beat gap until lateProgress (else 4)
-        let twoBeatLate: CGFloat      // chance of a 2 beat gap after lateProgress (else 4)
-        let pairMid: CGFloat          // chance of a pair (second rock on the next beat), midSpeedTime to lateProgress
-        let pairLate: CGFloat         // the same after lateProgress
-        let largeRock: CGFloat        // chance that a rock is large
-        let minOpen: CGFloat          // smallest open space between ground and ceiling (part of the height)
-        let maxSlope: CGFloat         // steepest slope of the terrain (times segmentSpacing)
-        // Sections of 10: how many are ground only, ceiling only, both. The rest (to 10) is open space.
-        let groundSections: Int
-        let ceilingSections: Int
-        let bothSections: Int
-        let shieldRegen: CGFloat?     // seconds per regained shield point; nil = never
-
-        static let adrift = LevelTuning(
-            startSpeed: 900, midSpeed: 1100, maxSpeed: 1500,
-            fourBeatEarly: 0.7, twoBeatMid: 0.7, twoBeatLate: 0.9, pairMid: 0, pairLate: 0,
-            largeRock: 0.12, minOpen: 0.45, maxSlope: 0.9,
-            groundSections: 4, ceilingSections: 3, bothSections: 2, shieldRegen: 5)
-        static let astray = LevelTuning(
-            startSpeed: 1000, midSpeed: 1250, maxSpeed: 1600,
-            fourBeatEarly: 0.4, twoBeatMid: 0.85, twoBeatLate: 1.0, pairMid: 0, pairLate: 0,
-            largeRock: 0.15, minOpen: 0.42, maxSlope: 0.9,
-            groundSections: 3, ceilingSections: 3, bothSections: 3, shieldRegen: 8)
-        static let forsaken = LevelTuning(
-            startSpeed: 1100, midSpeed: 1400, maxSpeed: 1700,
-            fourBeatEarly: 0.2, twoBeatMid: 1.0, twoBeatLate: 1.0, pairMid: 0.2, pairLate: 0.3,
-            largeRock: 0.15, minOpen: 0.38, maxSlope: 0.9,
-            groundSections: 3, ceilingSections: 3, bothSections: 4, shieldRegen: nil)
-        static let comet = LevelTuning(
-            startSpeed: 1300, midSpeed: 1600, maxSpeed: 2000,
-            fourBeatEarly: 1.0, twoBeatMid: 0.3, twoBeatLate: 0.4, pairMid: 0, pairLate: 0,
-            largeRock: 0, minOpen: 0.45, maxSlope: 0.6,
-            groundSections: 4, ceilingSections: 3, bothSections: 1, shieldRegen: 5)
-    }
+    private let rockSpawnOffset: CGFloat = CourseRules.rockSpawnOffset          // rocks appear this far right of the screen edge
+    private let terrainLookahead: CGFloat = CourseRules.terrainLookahead         // terrain is generated this far right of the screen edge
+    private let lateProgress: CGFloat = CourseRules.lateProgress            // from this progress on, rocks come closer together
 
     // Blackout mode: speeds are these fractions of (distance to the right edge / time between two lights),
     // so a part of the tunnel is always lit before it reaches the ship. Never above the normal speeds.
@@ -315,7 +325,7 @@ final class GameScene: SKScene {
     private var sectionLeft = 0
     private var floorBand: ClosedRange<CGFloat> = 0...0
     private var toothPhase = false
-    private let toothHeight: CGFloat = 0.03   // tallest wall tooth, as a part of the screen height
+    private let toothHeight: CGFloat = CourseRules.toothHeight   // tallest wall tooth, as a part of the screen height
     private var ceilBand: ClosedRange<CGFloat> = 0...0
 
     // Floating rocks in the open space between ground and ceiling.
@@ -385,14 +395,7 @@ final class GameScene: SKScene {
         (size.width - size.width * 0.25) / CGFloat(2 * beatInterval)
     }
     /// The values of the current mode. Only the levels astray, forsaken and comet differ from ADRIFT.
-    private var tuning: LevelTuning {
-        switch mode {
-        case .astray: .astray
-        case .forsaken: .forsaken
-        case .comet: .comet
-        case .adrift, .eclipse, .blackout, .oneLife, .sprint: .adrift
-        }
-    }
+    private var tuning: LevelTuning { LevelTuning.forMode(mode) }
     // The speeds of the current mode.
     private var startSpeed: CGFloat {
         isBlackout ? min(tuning.startSpeed, blackoutStartFraction * blackoutSpeedBase) : tuning.startSpeed
@@ -460,13 +463,13 @@ final class GameScene: SKScene {
     }
 
     private func setBest(_ value: Int, for mode: GameMode) {
-        guard let key = mode.bestKey, bests[mode, default: 0] != value else { return }
+        guard !isVersusRun, let key = mode.bestKey, bests[mode, default: 0] != value else { return }
         bests[mode] = value
         UserDefaults.standard.set(value, forKey: key)
     }
 
     private func setLastCrash(_ value: Int, for mode: GameMode) {
-        guard let key = mode.lastCrashKey, lastCrashes[mode, default: 0] != value else { return }
+        guard !isVersusRun, let key = mode.lastCrashKey, lastCrashes[mode, default: 0] != value else { return }
         lastCrashes[mode] = value
         UserDefaults.standard.set(value, forKey: key)
     }
@@ -489,6 +492,15 @@ final class GameScene: SKScene {
     private var recNextMeter = 0
     private var recPrevDistance: CGFloat = 0
     private var recPrevY: CGFloat = 0
+    // Versus (seeded run): every phone makes the same course from one seed, in a fixed 800 x 400 play area.
+    // `versusSeed` is nil in all normal runs and in the ghost race.
+    private var versusSeed: UInt64?
+    private var versusCourse: VersusCourse?
+    private var nextMissileIndex = 0
+    private var isVersusRun: Bool { versusSeed != nil }
+    #if DEBUG
+    private let versusInfoLabel = SKLabelNode(fontNamed: "Menlo")   // level, seed and fingerprint
+    #endif
     private var terrainReplayIndex = 0
     private var rockReplayIndex = 0
     private var rocksHandedOver = true
@@ -526,7 +538,7 @@ final class GameScene: SKScene {
     private let recordIndicatorLabel = SKLabelNode()
     private let crashIndicator = SKNode()
     private let crashIndicatorLabel = SKLabelNode()
-    private let metersPerPoint: CGFloat = 20   // matches `distance += speed * dt / 20`
+    private let metersPerPoint: CGFloat = CourseRules.metersPerPoint   // matches `distance += speed * dt / 20`
 
     // MARK: - Nodes
 
@@ -861,6 +873,16 @@ final class GameScene: SKScene {
         milestoneLabel.isHidden = true
         cam.addChild(milestoneLabel)
 
+        #if DEBUG
+        versusInfoLabel.fontSize = 10
+        versusInfoLabel.fontColor = UIColor(white: 1, alpha: 0.6)
+        versusInfoLabel.horizontalAlignmentMode = .left
+        versusInfoLabel.verticalAlignmentMode = .bottom
+        versusInfoLabel.zPosition = 100
+        versusInfoLabel.isHidden = true
+        cam.addChild(versusInfoLabel)
+        #endif
+
         flash.alpha = 0
         flash.zPosition = 90
         flash.blendMode = .add
@@ -1105,17 +1127,26 @@ final class GameScene: SKScene {
         addChild(indicator)
     }
 
+    /// The x of something that lies `meters` into the run. Normally it moves with the LY counter (`distance`).
+    /// In a seeded run it sits at its real scroll distance, so it moves with the walls, and still reaches
+    /// the ship at the moment the counter reaches `meters`.
+    private func markerX(atMeters meters: CGFloat) -> CGFloat {
+        guard isVersusRun else { return ship.position.x + (meters - distance) * metersPerPoint }
+        let time = meters * metersPerPoint / startSpeed   // when the counter gets there
+        return ship.position.x + distanceScrolled(upTo: time) - courseOffset
+    }
+
     /// `always`: stay visible until the marker is reached, also while the marker itself is on screen.
     private func updateIndicator(_ indicator: SKNode, label: SKLabelNode, atMeters meters: Int, row: CGFloat,
                                  always: Bool = false) {
         let remaining = CGFloat(meters) - distance
-        let x = ship.position.x + remaining * metersPerPoint
+        let x = markerX(atMeters: CGFloat(meters))
         guard state == .playing, meters > 0, remaining > 0, always || x >= size.width - 30 else {
             indicator.isHidden = true
             return
         }
         indicator.isHidden = false
-        let inset = max(34, (view?.safeAreaInsets.right ?? 0) + 24)
+        let inset = max(34, safeInset(.right) + 24)
         indicator.position = CGPoint(x: size.width - inset, y: size.height / 2 + row * size.height * 0.14)
         // Light-years that remain: the difference of two results, because the scale is not linear.
         let remainingLY = lightYears(Double(meters), mode) - lightYears(Double(distance), mode)
@@ -1162,13 +1193,7 @@ final class GameScene: SKScene {
     /// (the inverse of `lightYears(_:_:)`; the end of a level has its finish flag instead).
     private func meters(forLightYears ly: Double) -> Double? {
         let length = Double(GameScene.levelLength)
-        let m: Double
-        switch mode {
-        case .adrift, .astray, .forsaken, .eclipse, .comet:
-            m = ly / GameMode.journeyLightYears * length
-        case .blackout, .oneLife, .sprint:
-            m = 100 * ly.squareRoot()
-        }
+        let m = mode.meters(forLightYears: ly)
         if mode.isLevel, m <= 0 || m >= length { return nil }
         if mode == .sprint, m >= Double(sprintDistance) { return nil }
         return m
@@ -1187,7 +1212,7 @@ final class GameScene: SKScene {
                     if i < nextPlaceIndex { i += 1; continue }
                     break
                 }
-                let x = ship.position.x + (CGFloat(m) - distance) * metersPerPoint
+                let x = markerX(atMeters: CGFloat(m))
                 if x > size.width + 40 { break }   // the later places are further away still
                 if x > -20 {
                     if placeMarkers[slot].placeIndex != i {
@@ -1210,7 +1235,7 @@ final class GameScene: SKScene {
     /// Places a marker at a distance (in meters) in the scrolling tunnel and hides it off screen.
     private func positionMarker(_ marker: SKNode, atMeters meters: Int) {
         guard state == .playing, meters > 0 else { marker.isHidden = true; return }
-        let x = ship.position.x + (CGFloat(meters) - distance) * metersPerPoint
+        let x = markerX(atMeters: CGFloat(meters))
         guard x > -20, x < size.width + 20 else { marker.isHidden = true; return }
         marker.isHidden = false
         let t = terrain(at: x)
@@ -1224,11 +1249,12 @@ final class GameScene: SKScene {
         updatePlaceMarkers()
         // In a level, a marker at or past the end of the level is hidden: the finish flag is there instead.
         let levelEnd = mode.isLevel ? Int(levelLength) : Int.max
-        let bestMeters = activeBest
+        // A seeded run has no record and no crash marker (meters 0 hides them and their indicators).
+        let bestMeters = isVersusRun ? 0 : activeBest
         let record = bestMeters >= levelEnd ? 0 : bestMeters
         positionMarker(recordMarker, atMeters: record)
         // Hide the crash marker when it would sit on top of the record.
-        let crashed = activeLastCrash
+        let crashed = isVersusRun ? 0 : activeLastCrash
         let crashMeters = crashed == bestMeters || crashed >= levelEnd ? 0 : crashed
         positionMarker(crashMarker, atMeters: crashMeters)
 
@@ -1237,7 +1263,8 @@ final class GameScene: SKScene {
 
         // The finish line and the light-years that remain: the end of a level, or Sprint. Meters 0 hides both
         // in the other modes. Sprint shows its indicator always, a level only while the line is off screen.
-        let finishMeters = mode == .sprint ? Int(sprintDistance) : (mode.isLevel ? Int(levelLength) : 0)
+        let finishMeters = mode == .sprint ? Int(sprintDistance)
+            : (isVersusRun ? (versusCourse?.raceMeters ?? 0) : (mode.isLevel ? Int(levelLength) : 0))
         positionMarker(finishMarker, atMeters: finishMeters)
         updateIndicator(finishIndicator, label: finishIndicatorLabel, atMeters: finishMeters, row: 0,
                         always: mode == .sprint)
@@ -1434,7 +1461,7 @@ final class GameScene: SKScene {
         shipsTitle.attributedText = spaced("SELECT SHIP", size: min(size.height * 0.1, 40), weight: .light)
         shipsTitle.position = CGPoint(x: 0, y: size.height * 0.3)
 
-        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        let inset = max(24, safeInset(.left) + 8)
         shipsCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
         shipsCloseBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
 
@@ -1532,7 +1559,7 @@ final class GameScene: SKScene {
         ])
         aboutBody.position = CGPoint(x: 0, y: size.height * 0.18)
 
-        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        let inset = max(24, safeInset(.left) + 8)
         aboutCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
         aboutCloseBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
     }
@@ -1609,7 +1636,7 @@ final class GameScene: SKScene {
         scoresTitle.attributedText = spaced("HIGH SCORES", size: min(size.height * 0.1, 40), weight: .light)
         scoresTitle.position = CGPoint(x: 0, y: size.height / 2 - 52)   // level with the close button
 
-        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        let inset = max(24, safeInset(.left) + 8)
         scoresCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
         scoresCloseBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
 
@@ -1690,7 +1717,7 @@ final class GameScene: SKScene {
         let bodyY = -size.height * 0.07
 
         // Arrows at the left and right edges of the screen, level with the big number. They go one step.
-        let arrowInset = max(24, (view?.safeAreaInsets.left ?? 0) + 8) + 22
+        let arrowInset = max(24, safeInset(.left) + 8) + 22
         for (side, step) in [(CGFloat(-1), -1), (CGFloat(1), 1)] {
             let arrow = scoresLabel(side < 0 ? "‹" : "›", size: 64, weight: .ultraLight, alpha: 0.85, align: .center,
                                     at: CGPoint(x: side * (size.width / 2 - arrowInset), y: bodyY))
@@ -1857,7 +1884,7 @@ final class GameScene: SKScene {
         settingsTitle.attributedText = spaced("SETTINGS", size: min(size.height * 0.14, 56), weight: .light)
         settingsTitle.position = CGPoint(x: 0, y: size.height * 0.15)
 
-        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        let inset = max(24, safeInset(.left) + 8)
         closeBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
         closeBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
         shipsIcon.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
@@ -2137,8 +2164,8 @@ final class GameScene: SKScene {
             path.closeSubpath()
             beam.path = path
         }
-        let margin = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
-        let rightMargin = max(24, (view?.safeAreaInsets.right ?? 0) + 8)
+        let margin = max(24, safeInset(.left) + 8)
+        let rightMargin = max(24, safeInset(.right) + 8)
         // The pause button is in the top right corner; the distance texts sit to the left of it.
         let textRight = size.width / 2 - rightMargin - 34 - 14
         scoreLabel.position = CGPoint(x: textRight, y: size.height / 2 - 40)
@@ -2154,6 +2181,9 @@ final class GameScene: SKScene {
         resumeLabel.attributedText = spaced("RESUME", size: 14, weight: .bold)
         resumeButton.position = CGPoint(x: 0, y: -size.height * 0.08)
         placeLabel.position = CGPoint(x: size.width / 2 - 24, y: -size.height / 2 + 28)   // bottom right
+        #if DEBUG
+        versusInfoLabel.position = CGPoint(x: -size.width / 2 + max(12, safeInset(.left) + 8), y: -size.height / 2 + 8)
+        #endif
         layoutSettingsPanel()
         layoutShipsPanel()
         layoutScoresPanel()
@@ -2211,9 +2241,14 @@ final class GameScene: SKScene {
 
     /// Called when the player taps Play on the landing screen: shows the HUD and starts
     /// the run straight away (no second tap needed), switching to the game music.
-    func leaveLanding(mode: GameMode = .adrift, ghostRace: Bool = false) {
+    /// `seed`: a seeded (Versus) run in a fixed play area; the mode must then be one of the levels.
+    func leaveLanding(mode: GameMode = .adrift, ghostRace: Bool = false, seed: UInt64? = nil) {
+        let mode = seed != nil && !mode.isLevel ? GameMode.adrift : mode
         self.mode = mode
-        isGhostRace = ghostRace && mode == .adrift   // a ghost race is only possible in ADRIFT
+        versusSeed = seed
+        versusCourse = nil
+        if seed != nil { enterFixedPlayArea() }   // before startGame: a new size resets the game
+        isGhostRace = ghostRace && mode == .adrift && seed == nil   // a ghost race is only possible in ADRIFT
         hasLeftLanding = true
         scoreLabel.isHidden = false
         bestLabel.isHidden = false
@@ -2244,7 +2279,9 @@ final class GameScene: SKScene {
 
         // Race the ghost only if there is one that was flown on a screen of this size.
         // The ghost belongs to ADRIFT only.
-        if mode == .adrift, isGhostRace, let ghost, ghost.hasSize(of: size) {
+        if let seed = versusSeed {
+            beginVersusRun(seed: seed)
+        } else if mode == .adrift, isGhostRace, let ghost, ghost.hasSize(of: size) {
             beginRace(against: ghost)
         } else {
             activeRace = nil
@@ -2255,6 +2292,76 @@ final class GameScene: SKScene {
         recNextMeter = 0
         recPrevDistance = distance
         recPrevY = ship.position.y
+    }
+
+    // MARK: - Versus (seeded run)
+
+    /// The play area of a seeded run: always 800 x 400 points, scaled to fit the screen with black bars.
+    private func enterFixedPlayArea() {
+        scaleMode = .aspectFit
+        // A new size calls didChangeSize, which resets the game.
+        size = CGSize(width: VersusCourse.areaWidth, height: VersusCourse.areaHeight)
+    }
+
+    /// Back to the normal play area: the scene is as large as the view again.
+    private func leaveFixedPlayArea() {
+        scaleMode = .resizeFill
+        if let view { size = view.bounds.size }
+    }
+
+    /// View points per scene point: 1 in all normal runs, the aspect-fit scale in a seeded run.
+    private var viewScale: CGFloat {
+        guard isVersusRun, let view, size.width > 0, size.height > 0 else { return 1 }
+        return min(view.bounds.width / size.width, view.bounds.height / size.height)
+    }
+
+    private enum Side { case left, right }
+
+    /// The safe-area inset of the view on one side, in scene points. In a seeded run the black bar counts as
+    /// safe area already, so it is subtracted and the rest is changed from view points to scene points.
+    private func safeInset(_ side: Side) -> CGFloat {
+        guard let view else { return 0 }
+        let inset = side == .left ? view.safeAreaInsets.left : view.safeAreaInsets.right
+        guard isVersusRun else { return inset }
+        let scale = viewScale
+        let bar = max(0, (view.bounds.width - size.width * scale) / 2)
+        return max(0, inset - bar) / scale
+    }
+
+    /// Makes the course for this seed and level (once per run) and starts it with the ghost race replay:
+    /// the lead-in, the alignment with the beat, the terrain and the rocks.
+    private func beginVersusRun(seed: UInt64) {
+        let course: VersusCourse
+        if let cached = versusCourse, cached.seed == seed, cached.level == mode {
+            course = cached
+        } else {
+            course = VersusCourse.make(seed: seed, level: mode, tuning: tuning,
+                                       raceMeters: VersusCourse.raceMeters(for: mode))
+            versusCourse = course
+        }
+        beginRace(against: course.run)
+        // A seeded run has no ghost and is never recorded.
+        recording = nil
+        ghostShip.isHidden = true
+        nextMissileIndex = 0
+        updateVersusInfo()
+    }
+
+    /// DEBUG: the line at the bottom left, e.g. "COMET 2 9F3A10C4".
+    private func updateVersusInfo() {
+        #if DEBUG
+        if let seed = versusSeed, let course = versusCourse {
+            versusInfoLabel.text = "\(mode.title) \(seed) \(course.fingerprintText)"
+            versusInfoLabel.isHidden = false
+        } else {
+            versusInfoLabel.isHidden = true
+        }
+        #endif
+    }
+
+    /// The race is over: the same screen as a completed level, but nothing is saved.
+    private func completeVersusRace() {
+        beginFinish { [weak self] in self?.showVersusComplete() }
     }
 
     /// Boost and finish values are zero at the start of every run.
@@ -2273,7 +2380,11 @@ final class GameScene: SKScene {
 
     // MARK: - Ghost race
 
-    private var courseOffset: CGFloat { distance * metersPerPoint }
+    /// How far the tunnel has scrolled, in points. In a seeded run this is exact (from the run time alone);
+    /// in all other runs it follows `distance`, so that the saved ghost keeps working.
+    private var courseOffset: CGFloat {
+        isVersusRun ? distanceScrolled(upTo: runTime) : distance * metersPerPoint
+    }
 
     /// Starts a new recording from the terrain that exists right now.
     private func startRecording() {
@@ -2525,9 +2636,10 @@ final class GameScene: SKScene {
         let score = max(0, Int(distance))   // negative during the lead-in of a ghost race
         // Sprint has no distance record: its activeBest and activeLastCrash do nothing.
         finishRecording(meters: score)
-        activeLastCrash = score
-        let previousBest = activeBest
-        let isNewBest = mode != .sprint && score > previousBest
+        // A seeded run is not recorded: no last crash, no best.
+        if !isVersusRun { activeLastCrash = score }
+        let previousBest = isVersusRun ? 0 : activeBest
+        let isNewBest = !isVersusRun && mode != .sprint && score > previousBest
         if isNewBest { activeBest = score }
         updateHUD()
 
@@ -2746,7 +2858,7 @@ final class GameScene: SKScene {
         goMode.attributedText = spaced(mode.title, size: 13, weight: .regular)
         rebuildSplitTable(visible: hasSplits)
         layoutGameOverButtons()
-        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
+        let inset = max(24, safeInset(.left) + 8)
         lobbyIcon.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
         lobbyIcon.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
     }
@@ -2785,7 +2897,7 @@ final class GameScene: SKScene {
 
     /// A ghost exists, was flown on this screen size, and this is ADRIFT (and the level is not complete).
     private var canRaceGhostNow: Bool {
-        guard mode == .adrift, state != .finished, let ghost else { return false }
+        guard mode == .adrift, !isVersusRun, state != .finished, let ghost else { return false }
         return ghost.hasSize(of: size)
     }
 
@@ -2871,6 +2983,19 @@ final class GameScene: SKScene {
         let bigSize = min(size.height * 0.22, 90)
         let ly = lightYears(Double(score), mode)
         continueTitle = "PLAY AGAIN"
+        if isVersusRun {
+            // No record in a seeded run: the distance, and how far the finish was.
+            goScore.attributedText = withoutTrailingKern(styled([(lightYearsText(ly), .white)],
+                                                                size: bigSize, weight: .light))
+            goUnit.attributedText = withoutTrailingKern(spaced("LIGHT-YEARS FROM HOME", size: 11,
+                                                               weight: .regular, color: accent))
+            goUnit.isHidden = false
+            let left = lightYears(Double(versusCourse?.raceMeters ?? 0), mode) - ly
+            goSub.attributedText = styled([(lightYearsText(left) + " ", .white), ("LY", accent),
+                                           (" to the finish", .white)], size: 16, weight: .regular)
+            presentGameOverPanel()
+            return
+        }
         if mode == .sprint {
             // No time without a finish: show how far the finish line was.
             goScore.attributedText = styled([("\(lightYearsText(ly)) ", .white), ("LY", accent)],
@@ -2913,11 +3038,30 @@ final class GameScene: SKScene {
         presentGameOverPanel()
     }
 
+    /// Result of a completed race: RACE COMPLETE and the distance in light-years.
+    private func showVersusComplete() {
+        let accent = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+        let ly = lightYears(Double(versusCourse?.raceMeters ?? 0), mode)
+        goScore.attributedText = styled([(lightYearsText(ly) + " ", .white), ("LY", accent)],
+                                        size: min(size.height * 0.22, 90), weight: .light)
+        goUnit.attributedText = withoutTrailingKern(spaced("RACE COMPLETE", size: 11, weight: .regular, color: accent))
+        goUnit.isHidden = false
+        goSub.attributedText = NSAttributedString(string: "")
+        continueTitle = "PLAY AGAIN"
+        presentGameOverPanel()
+    }
+
     /// Back to the landing screen (lobby).
     private func returnToLobby() {
         hasLeftLanding = false
         isGhostRace = false
         mode = .adrift
+        if isVersusRun {
+            versusSeed = nil
+            versusCourse = nil
+            updateVersusInfo()
+            leaveFixedPlayArea()
+        }
         resetGame()
         MusicPlayer.shared.lobby()
         onReturnToLobby?()
@@ -3048,7 +3192,8 @@ final class GameScene: SKScene {
         // View coordinates: y goes down, so invert. View coordinates also ignore camera shake.
         let y = touch.location(in: view).y
         let direction: CGFloat = Setting.invertedControls.isOn ? -1 : 1
-        pendingDrag += -(y - last) * dragSensitivity * direction
+        // A seeded run is scaled to the screen: the finger distance is changed to scene points.
+        pendingDrag += -(y - last) * dragSensitivity * direction / viewScale
         lastTouchY = y
     }
 
@@ -3074,7 +3219,9 @@ final class GameScene: SKScene {
         // `step` is dt, except during the lead-in of a ghost race, where it is nudged a little so that
         // the first rock lands on the beat. Distance and scrolling use the same step.
         var step = dt
+        var versusScroll: CGFloat?   // seeded run: the scroll of this frame, exact
         if state == .playing {
+            let offsetBefore = courseOffset
             if runTime < 0 { step += leadInCorrection(dt: dt) }
             runTime += step
             baseSpeedValue = speed(at: runTime)
@@ -3082,6 +3229,10 @@ final class GameScene: SKScene {
             speedValue = baseSpeedValue * (mode == .sprint ? 1 + sprintBoostMax * boost + sprintStreakBoost * streakBoost : 1)
             // Outside sprint the LY counter runs at a constant rate, however fast the game gets.
             distance += (mode == .sprint ? speedValue : startSpeed) * step / 20
+            if isVersusRun {
+                // The scroll of the frame is the difference of the exact scroll at the new and the old run time.
+                versusScroll = courseOffset - offsetBefore
+            }
             if mode == .sprint {
                 // Note the exact time at each split, backing up the part of this frame that went past it.
                 while splitTimes.count < sprintSplitMeters.count, distance >= CGFloat(sprintSplitMeters[splitTimes.count]) {
@@ -3091,6 +3242,13 @@ final class GameScene: SKScene {
                     recordBestSplit(at: splitTimes.count - 1, time: time)
                 }
                 if distance >= sprintDistance { finishRun() }
+            } else if isVersusRun {
+                // The end of the race (not of the level): no collision check in this frame.
+                let end = CGFloat(versusCourse?.raceMeters ?? Int(levelLength))
+                if distance >= end {
+                    distance = end
+                    completeVersusRace()
+                }
             } else if mode.isLevel, distance >= levelLength {
                 // The end of the level: no collision check in this frame.
                 distance = levelLength
@@ -3106,14 +3264,15 @@ final class GameScene: SKScene {
         }
         updateLight(dt: dt)
 
-        scrollTunnel(by: scrollSpeed * step)
+        let scrolled = versusScroll ?? scrollSpeed * step
+        scrollTunnel(by: scrolled)
         updateShip(dt: dt)
         recordFlight()
         updateGhostShip(dt: dt)
         updateEclipse()
         updateSpeedLines(speed: scrollSpeed, dt: dt)
-        updateParallax(scrolled: scrollSpeed * step)
-        updateObstacles(scrolled: scrollSpeed * step, dt: dt)
+        updateParallax(scrolled: scrolled)
+        updateObstacles(scrolled: scrolled, dt: dt)
         updateMissiles(dt: dt)
         updateColors()
         updateCamera(dt: dt)
@@ -3287,14 +3446,12 @@ final class GameScene: SKScene {
     /// linear 0 s → midSpeedTime (startSpeed → midSpeed), then linear → maxSpeedTime
     /// (midSpeed → maxSpeed), and maxSpeed after that.
     private func speed(at runTime: CGFloat) -> CGFloat {
-        if runTime <= 0 { return startSpeed }
-        if runTime < midSpeedTime {
-            return startSpeed + (midSpeed - startSpeed) * runTime / midSpeedTime
-        }
-        if runTime < maxSpeedTime {
-            return midSpeed + (maxSpeed - midSpeed) * (runTime - midSpeedTime) / (maxSpeedTime - midSpeedTime)
-        }
-        return maxSpeed
+        CGFloat(speedProfile.speed(at: Double(runTime)))
+    }
+
+    /// The speed curve of the current mode (shared with the course maker).
+    private var speedProfile: SpeedProfile {
+        SpeedProfile(start: Double(startSpeed), mid: Double(midSpeed), max: Double(maxSpeed))
     }
 
     /// How far right of the screen edge the terrain is generated. Sprint needs more: the room check
@@ -3419,6 +3576,9 @@ final class GameScene: SKScene {
                                         ceilH: race.ceilH[terrainReplayIndex]))
                 terrainReplayIndex += 1
                 if terrainReplayIndex >= race.floorH.count { restartTerrainSection() }
+            } else if isVersusRun {
+                // The course has ended (this only shows after the finish): the walls go on flat.
+                segments.append(Segment(x: last.x + segmentSpacing, floorH: last.floorH, ceilH: last.ceilH))
             } else {
                 let next = nextSegment(after: last)
                 segments.append(next)
@@ -3471,9 +3631,9 @@ final class GameScene: SKScene {
     /// off the right edge. Nothing is added to the scene here.
     private enum SpawnPlan { case rock(GhostRun.Rock), noRoom, onScreen }
 
-    private let shieldScale: CGFloat = 1.25
-    private let rockDriftChance: CGFloat = 0.3   // chance that a rock drifts (doubles at full speed)
-    private let rockDriftSpeed: CGFloat = 1.6    // a drifting rock moves this many times faster than the terrain
+    private let shieldScale: CGFloat = CourseRules.shieldScale
+    private let rockDriftChance: CGFloat = CourseRules.rockDriftChance   // chance that a rock drifts (doubles at full speed)
+    private let rockDriftSpeed: CGFloat = CourseRules.rockDriftSpeed    // a drifting rock moves this many times faster than the terrain
     private var pendingDrift: Bool?              // whether the next rock drifts; chosen once per rock
 
     /// `forceSmall`: the second rock of a pair (FORSAKEN) is always small.
@@ -3599,10 +3759,22 @@ final class GameScene: SKScene {
         let spawnDistance = size.width + rockSpawnOffset - ship.position.x
         while rockReplayIndex < race.rocks.count {
             let rock = race.rocks[rockReplayIndex]
-            guard rock.courseX - courseOffset <= spawnDistance else { return }
-            makeObstacle(rock, atX: ship.position.x + rock.courseX - courseOffset)
+            let ahead = rock.courseX - courseOffset
+            guard ahead <= spawnDistance else { return }
+            var placed = rock
+            var x = ship.position.x + ahead
+            if isVersusRun, let drift = rock.drift {
+                // The frame can be late: the rock should have appeared exactly `spawnDistance` in front of the
+                // ship. A drifting rock moves 1.6 times faster than the tunnel, so it has gone on from there.
+                let late = spawnDistance - ahead
+                x -= (rockDriftSpeed - 1) * late
+                placed.y += drift * rockDriftSpeed * late
+            }
+            makeObstacle(placed, atX: x)
             rockReplayIndex += 1
         }
+        // A seeded course has no more rocks after its last one: the beat planner does not take over.
+        if isVersusRun { return }
         // All recorded rocks are out: plan the next ones from the even beat at or just before the music
         // position, and keep the first new rock at least one beat interval behind the last recorded one.
         rocksHandedOver = true
@@ -3680,6 +3852,11 @@ final class GameScene: SKScene {
         let low = floorTop + 30, high = ceilBottom - 30
         guard low < high else { missileTimer = 1; return }   // no open lane right now: try again soon
         let y = min(max(ship.position.y + CGFloat.random(in: -70...70), low), high)
+        showMissileWarning(atY: y, timeLeft: missileWarnTime)
+    }
+
+    /// Shows the warning for a missile in the lane at height `y`; it launches when `timeLeft` has run out.
+    private func showMissileWarning(atY y: CGFloat, timeLeft: CGFloat) {
         let gold = UIColor(red: 1, green: 0.75, blue: 0.1, alpha: 1)
 
         let warning = SKNode()
@@ -3720,7 +3897,7 @@ final class GameScene: SKScene {
         head.zPosition = 3.6
         head.isHidden = true
         addChild(head)
-        missiles.append(Missile(warning: warning, head: head, y: y, timeLeft: missileWarnTime))
+        missiles.append(Missile(warning: warning, head: head, y: y, timeLeft: timeLeft))
     }
 
     private func updateMissiles(dt: CGFloat) {
@@ -3734,6 +3911,16 @@ final class GameScene: SKScene {
             if missileTimer <= 0 {
                 missileTimer = CGFloat.random(in: 8...13) * (1 - 0.4 * progress)
                 spawnMissileWarning()
+            }
+        }
+
+        // Seeded run: the warnings come from the list of the course (the same for all players).
+        if isVersusRun, let course = versusCourse, runTime > 0 {
+            while nextMissileIndex < course.missiles.count, CGFloat(course.missiles[nextMissileIndex].time) <= runTime {
+                let planned = course.missiles[nextMissileIndex]
+                nextMissileIndex += 1
+                // A late frame must not make the warning longer.
+                showMissileWarning(atY: CGFloat(planned.y), timeLeft: missileWarnTime - (runTime - CGFloat(planned.time)))
             }
         }
 
@@ -3937,18 +4124,7 @@ final class GameScene: SKScene {
     /// Distance in points that the tunnel scrolls from the start of the run until `time` seconds in
     /// (the area under `speed(at:)`, using the same breakpoints).
     private func distanceScrolled(upTo time: CGFloat) -> CGFloat {
-        // Before the start (lead-in of a ghost race) the speed is startSpeed.
-        guard time > 0 else { return startSpeed * time }
-        let rise1 = midSpeed - startSpeed
-        let rise2 = maxSpeed - midSpeed
-        let t1 = min(time, midSpeedTime)
-        var total = startSpeed * t1 + rise1 * t1 * t1 / (2 * midSpeedTime)
-        if time > midSpeedTime {
-            let t2 = min(time, maxSpeedTime) - midSpeedTime
-            total += midSpeed * t2 + rise2 * t2 * t2 / (2 * (maxSpeedTime - midSpeedTime))
-        }
-        if time > maxSpeedTime { total += maxSpeed * (time - maxSpeedTime) }
-        return total
+        CGFloat(speedProfile.distance(upTo: Double(time)))
     }
 
     /// Distance the tunnel scrolls during the next `seconds` of the run.
@@ -4370,6 +4546,11 @@ final class GameScene: SKScene {
         if scoreText != shownScore {
             shownScore = scoreText
             scoreLabel.text = scoreText
+        }
+        // A seeded run has no best result.
+        if isVersusRun {
+            bestLabel.isHidden = true
+            return
         }
         // 0 meters is not 0 LY in most levels: no best result shows "--".
         let best = activeBest

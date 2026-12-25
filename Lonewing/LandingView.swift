@@ -60,6 +60,8 @@ struct LandingView: View {
     let onScores: () -> Void
     /// Opens the about screen (drawn by the scene).
     let onAbout: () -> Void
+    /// DEBUG menu: starts a seeded (Versus) run in a level with a seed.
+    var onSeededRun: ((GameMode, UInt64) -> Void)? = nil
 
     @State private var pulse = false
     /// The picked mode; remembered so the lobby shows it again after a run.
@@ -211,13 +213,24 @@ struct LandingView: View {
                 .foregroundStyle(.white.opacity(0.9))
                 .lineLimit(1)
                 .transition(.opacity)
-            Text([selectedMode.line, results[selectedMode]].compactMap { $0 }.joined(separator: "  ·  "))
+            Text(selectedMode.line)
                 .id("\(selectedMode.rawValue).line")
                 .font(.system(size: 10, weight: .regular, design: .monospaced))
                 .tracking(1)
                 .foregroundStyle(.white.opacity(0.7))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
+                .transition(.opacity)
+            // The result line, further down: "BEST x LY", "COMPLETE" or "REACH x LY TO UNLOCK". It always takes its
+            // height (empty when there is no result), so PLAY stays at the same height.
+            Text(results[selectedMode] ?? " ")
+                .id("\(selectedMode.rawValue).result")
+                .font(.system(size: 12, weight: .regular, design: .monospaced))
+                .tracking(1)
+                .foregroundStyle(.white.opacity(0.8))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.top, 8)
                 .transition(.opacity)
         }
         .frame(width: routeWidth + 2 * ModeRoute.edgePadding)
@@ -257,6 +270,7 @@ struct LandingView: View {
                 }
             }
             trailMenu
+            seedRow
             Button {
                 showResetConfirmation = true
             } label: {
@@ -277,10 +291,32 @@ struct LandingView: View {
         }
     }
 
+    /// A seeded run in the level that is selected on the route (a special mode plays ADRIFT).
+    private var seedRow: some View {
+        HStack(spacing: 6) {
+            Text("SEED")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.7))
+            ForEach(1...4, id: \.self) { seed in
+                Button {
+                    onSeededRun?(selectedMode.isLevel ? selectedMode : .adrift, UInt64(seed))
+                } label: {
+                    Text("\(seed)")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.15))
+                }
+            }
+        }
+    }
+
     private func resetScores() {
         for mode in GameMode.allCases {
             if let key = mode.bestKey { UserDefaults.standard.set(0, forKey: key) }
             if let key = mode.lastCrashKey { UserDefaults.standard.set(0, forKey: key) }
+            UserDefaults.standard.removeObject(forKey: mode.unlockedKey)   // not "unlocksMigrated"
         }
         UserDefaults.standard.set(0, forKey: "sprintBestTime")
         UserDefaults.standard.removeObject(forKey: "sprintBestSplits")
@@ -344,8 +380,7 @@ private struct ModeRoute: View {
     private let lineY: CGFloat = 30         // height of the line in the view
     private let tapHeight: CGFloat = 44
     private let shipSize: CGFloat = 14
-    private let shipHeight: CGFloat = 14    // the ship is this far above the selected stop
-    private let astrayRise: CGFloat = 5     // ASTRAY sits this far above the line
+    private let shipHeight: CGFloat = 19    // the ship is this far above the selected stop
 
     // The ship is animated by hand: it turns, dashes, goes through black holes.
     @State private var shipX: CGFloat
@@ -366,7 +401,7 @@ private struct ModeRoute: View {
         self.wrap = wrap
         self.onSelect = onSelect
         _shipX = State(initialValue: Self.edgePadding + Self.fraction(selected) * width)
-        _shipY = State(initialValue: 30 - 14 - (selected == .astray ? 5 : 0))   // lineY - shipHeight - rise
+        _shipY = State(initialValue: 30 - 19)   // lineY - shipHeight
     }
 
     /// Where a stop is on the line, as a part of its width.
@@ -386,7 +421,7 @@ private struct ModeRoute: View {
     private func x(_ mode: GameMode) -> CGFloat { Self.edgePadding + Self.fraction(mode) * width }
 
     private func y(forShipAt mode: GameMode) -> CGFloat {
-        lineY - shipHeight - (mode == .astray ? astrayRise : 0)
+        lineY - shipHeight
     }
 
     /// The black holes: one beyond each end of the route, at the height of the ship.
@@ -562,7 +597,6 @@ private struct ModeRoute: View {
     /// Free space around a stop on the line, left and right.
     private func gap(_ mode: GameMode, left: Bool) -> CGFloat {
         switch mode {
-        case .astray: 0                       // sits above the line
         case .comet: left ? 19 : 7            // room for the tail
         default: 7
         }
@@ -585,7 +619,7 @@ private struct ModeRoute: View {
         case .adrift:
             context.fill(circle(10), with: color)
         case .astray:
-            context.fill(circle(10, y: -astrayRise), with: color)
+            context.fill(circle(10), with: color)
         case .forsaken:
             context.stroke(circle(8), with: color, lineWidth: 1.5)
         case .eclipse:

@@ -3,6 +3,11 @@ import SpriteKit
 
 @main
 struct LonewingApp: App {
+    init() {
+        // Before the landing screen reads the levels: keep the levels that are open open.
+        GameMode.migrateUnlocks()
+    }
+
     var body: some Scene {
         WindowGroup {
             GameContainerView()
@@ -55,6 +60,9 @@ struct GameContainerView: View {
                     showLanding = false
                     scene.onAboutClosed = { showLanding = true }
                     scene.openAbout()
+                }, onSeededRun: { mode, seed in
+                    scene.leaveLanding(mode: mode, seed: seed)
+                    withAnimation(.easeOut(duration: 0.25)) { showLanding = false }
                 })
                 .transition(.opacity)
             }
