@@ -340,6 +340,12 @@ final class GameScene: SKScene {
         /// Sprint: the smallest clearance to the ship so far, and whether the rock was already counted for the streak.
         var minClearance: CGFloat = .greatestFiniteMagnitude
         var judged = false
+        /// The judgement: the rock passed the ship with its smallest clearance below `nearMissDistance`.
+        /// Counted for CLOSE CALL only after the rock is gone, so a rock that the ship hits later never counts.
+        var nearMiss = false
+        /// THREAD THE NEEDLE: the rock was between ship and wall with almost no space. Counted when the rock is
+        /// gone and the ship did not hit it.
+        var needle = false
     }
     private var obstacles: [Obstacle] = []
     // Missiles: a "!" and an arrow show a lane at the right edge, then after a short wait a white
@@ -605,6 +611,32 @@ final class GameScene: SKScene {
     private let milestoneLabel = SKLabelNode()                       // the distance in the middle, every 520 LY
     private var lastMilestone = 0                                    // the last multiple of 520 LY that was passed
     private let milestoneLY: Double = 520
+
+    // Medals (see Medals.swift). A seeded (Versus) run never gives or shows one.
+    private let medalFadeIn: TimeInterval = 0.2
+    private let medalHold: TimeInterval = 1.8
+    private let medalFadeOut: TimeInterval = 0.5
+    private let medalAlpha: CGFloat = 0.85
+    private let medalPictureSize: CGFloat = 64
+    private let medalPictureRise: CGFloat = 62          // the picture's center is this far above the middle
+    private let medalResultSize: CGFloat = 40           // result screen
+    private let medalResultGap: CGFloat = 8
+    private let medalResultMax = 4
+    private let medalMoment = SKNode()                  // the picture and the text in the middle of the screen
+    private let medalMomentPicture = SKSpriteNode()
+    private let medalMomentLabel = SKLabelNode()
+    private var medalTextures: [Medal: SKTexture] = [:] // loaded one time in setUp
+    private var medalShowing: Medal?                    // on the screen now
+    private var medalQueue: [Medal] = []                // waiting for the one on the screen
+    private var newMedals: [Medal] = []                 // earned for the first time in this run, newest first
+    private let goMedals = SKNode()                     // result screen: the new medals, top right
+    // Counters of the run (set in startGame)
+    private var rockHits = 0                            // calls of hitObstacle
+    private var closeCalls = 0                          // rocks passed at a very short distance
+    private var shieldWasEmpty = false                  // the shield went to 0 in this run
+    private var missilesEvaded = 0                      // EVASION: missiles that left the screen without a hit
+    private var emptyShieldLightYears = 0.0             // LAST LIGHT: LY flown with shieldPoints at 0
+    private var medalLightYears = 0.0                   // LY at the last frame, for the difference
     private let colorChangeLY: Double = 1040                         // the colors change every 1040 LY
     private var shownHue: CGFloat?                                   // the hue on screen; nil = take the target at once
     /// One hue for each 1040 LY, in turn: purple, brown, olive, rust, slate, plum.
@@ -873,6 +905,21 @@ final class GameScene: SKScene {
         milestoneLabel.isHidden = true
         cam.addChild(milestoneLabel)
 
+        // A medal in the run: the picture above the middle, the distance or the title at the height of the
+        // milestone. Same z as the milestone (rocks and ship in front). The pictures are loaded here, one time.
+        for (medal, image) in MedalArt.images { medalTextures[medal] = SKTexture(image: image) }
+        medalMomentPicture.size = CGSize(width: medalPictureSize, height: medalPictureSize)
+        medalMomentPicture.position = CGPoint(x: 0, y: medalPictureRise)
+        medalMomentLabel.horizontalAlignmentMode = .center
+        medalMomentLabel.verticalAlignmentMode = .center
+        medalMomentLabel.position = milestoneLabel.position
+        medalMoment.addChild(medalMomentPicture)
+        medalMoment.addChild(medalMomentLabel)
+        medalMoment.zPosition = 2.5
+        medalMoment.alpha = 0
+        medalMoment.isHidden = true
+        cam.addChild(medalMoment)
+
         #if DEBUG
         versusInfoLabel.fontSize = 10
         versusInfoLabel.fontColor = UIColor(white: 1, alpha: 0.6)
@@ -1021,6 +1068,7 @@ final class GameScene: SKScene {
     /// Called when the ship hits a rock: the rock breaks and the shield takes the damage.
     private func hitObstacle(at index: Int) {
         let obstacle = obstacles.remove(at: index)
+        rockHits += 1   // UNTOUCHED needs none of these
         recording?.hits.append(GhostRun.Hit(meter: distance, isLarge: obstacle.radius > largeObstacleRadius))
         let damage = obstacle.radius > largeObstacleRadius ? 2 : 1
         let position = obstacle.node.position
@@ -1035,6 +1083,7 @@ final class GameScene: SKScene {
             boost = max(boost, rockBoost)
         }
         shieldPoints = max(0, shieldPoints - damage)
+        if shieldPoints == 0 { shieldWasEmpty = true }   // SECOND WIND: the full shield is gone
         shieldRegenTimer = 0
         updateShieldDisplay()
 
@@ -1046,6 +1095,26 @@ final class GameScene: SKScene {
         }
         if Setting.particles.isOn { spawnExplosion(at: position) }
         UIImpactFeedbackGenerator(style: damage > 1 ? .heavy : .medium).impactOccurred()
+    }
+
+    /// Called when a missile hits the ship: it takes 2 shield points (a large rock's damage) instead of killing.
+    /// With no shield left (and always in One life) the hit still destroys the ship.
+    private func hitByMissile() {
+        guard shieldPoints > 0 else { crash(); return }
+        streak = 0
+        streakMisses = 0
+        shieldPoints = max(0, shieldPoints - 2)
+        if shieldPoints == 0 { shieldWasEmpty = true }   // SECOND WIND: the full shield is gone
+        shieldRegenTimer = 0
+        updateShieldDisplay()
+        shake = max(shake, 12)
+        if Setting.flashes.isOn && !isBlackout && !isEclipse {
+            flash.removeAllActions()
+            flash.alpha = 0.35
+            flash.run(SKAction.fadeAlpha(to: 0, duration: 0.25))
+        }
+        if Setting.particles.isOn { spawnExplosion(at: ship.position) }
+        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
     }
 
     // MARK: - Record and crash markers
@@ -2234,6 +2303,8 @@ final class GameScene: SKScene {
         resetShield()
         gameOverPanel.isHidden = true
         hidePlaceNameNow()
+        clearMedalMoments()
+        newMedals.removeAll()
         updateHUD()
         MusicPlayer.shared.stopThrusters()
         if hasLeftLanding { MusicPlayer.shared.menu() }
@@ -2265,6 +2336,15 @@ final class GameScene: SKScene {
         distance = 0
         runTime = 0
         resetShield()
+        // Medal counters of the run
+        rockHits = 0
+        closeCalls = 0
+        shieldWasEmpty = false
+        missilesEvaded = 0
+        emptyShieldLightYears = 0
+        medalLightYears = 0
+        newMedals.removeAll()
+        clearMedalMoments()
         // The first place that is farther than the start of this run (0 LY, or the start of the level).
         let startLightYears = lightYears(0, mode)
         nextPlaceIndex = journeyPlaces.firstIndex { $0.lightYears > startLightYears } ?? journeyPlaces.count
@@ -2606,6 +2686,7 @@ final class GameScene: SKScene {
         applyTrailSetting()
         updateShieldDisplay(dead: true)
         fadeOutPlaceName()
+        clearMedalMoments()
 
         if isEclipse {
             // The glow goes at once, the beam fades out.
@@ -2641,6 +2722,16 @@ final class GameScene: SKScene {
         let previousBest = isVersusRun ? 0 : activeBest
         let isNewBest = !isVersusRun && mode != .sprint && score > previousBest
         if isNewBest { activeBest = score }
+        // SO CLOSE: the crash is less than 50 LY before a best of 1000 LY or more that was not beaten.
+        // Sprint has no best distance.
+        if !isVersusRun, mode != .sprint, !isNewBest {
+            let bestLY = lightYears(Double(previousBest), mode)
+            let missing = bestLY - lightYears(Double(score), mode)
+            if bestLY + 1e-6 >= MedalRules.soCloseBestLightYears, missing < MedalRules.soCloseMissingLightYears {
+                awardMedal(.soClose, showMoment: false)
+            }
+        }
+        logRun(meters: score)
         updateHUD()
 
         run(SKAction.sequence([
@@ -2663,6 +2754,8 @@ final class GameScene: SKScene {
         let previousBest = sprintBestTime
         let isNewBest = previousBest == 0 || finishedTime < previousBest
         if isNewBest { sprintBestTime = finishedTime }
+        if finishedTime < MedalRules.sprintHundredths { awardMedal(.sprint, showMoment: false) }
+        logRun(meters: GameMode.sprintMeters)
 
         beginFinish { [weak self] in
             guard let self else { return }
@@ -2677,6 +2770,10 @@ final class GameScene: SKScene {
         let length = Int(levelLength)
         if mode == .adrift { finishRecording(meters: length) }
         if length > activeBest { activeBest = length }
+        if let medal = Medal.level(mode) { awardMedal(medal, showMoment: false) }
+        // PAST SELF: a ghost that completed the level cannot be passed, so completing it too is enough.
+        if let race = activeRace, !isVersusRun, race.distance >= length { awardMedal(.pastSelf, showMoment: false) }
+        logRun(meters: length)
         let completed = mode
         beginFinish { [weak self] in self?.showLevelComplete(mode: completed) }
     }
@@ -2699,6 +2796,7 @@ final class GameScene: SKScene {
         pendingDrag = 0
         ghostShip.isHidden = true
         fadeOutPlaceName()
+        clearMedalMoments()
 
         // Rocks fade out, no new ones come.
         for obstacle in obstacles {
@@ -2775,7 +2873,12 @@ final class GameScene: SKScene {
         guard state == .playing, nextPlaceIndex < journeyPlaces.count else { return }
         let reached = lightYears(Double(distance), mode)
         var latest: Int?
+        // The special modes pass the same places on another scale: only the five levels give place medals.
+        let givesMedals = mode.isLevel
         while nextPlaceIndex < journeyPlaces.count, reached >= journeyPlaces[nextPlaceIndex].lightYears {
+            if givesMedals, let medal = Medal.place(named: journeyPlaces[nextPlaceIndex].name) {
+                awardMedal(medal)
+            }
             latest = nextPlaceIndex
             nextPlaceIndex += 1
         }
@@ -2793,6 +2896,8 @@ final class GameScene: SKScene {
         lastMilestone = passed
         let value = Double(passed) * milestoneLY
         guard value < end - 1 else { return }
+        // A medal is on the screen or waits: the milestone is skipped (the counter went on above).
+        guard medalShowing == nil else { return }
         let gold = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
         let text = NSMutableAttributedString(attributedString: spaced("\(Int(value))", size: 48, weight: .light))
         text.append(spaced(" LY", size: 48, weight: .light, color: gold))
@@ -2805,6 +2910,154 @@ final class GameScene: SKScene {
             .wait(forDuration: 1.8),
             .fadeAlpha(to: 0, duration: 0.5)
         ]))
+    }
+
+    // MARK: - Medals
+
+    /// Gives a medal. A seeded (Versus) run never does. The first time, the medal is also noted for the result
+    /// screen. `showMoment`: also show it in the middle of the screen (a place medal shows in every run; the
+    /// other medals only when they are new).
+    private func awardMedal(_ medal: Medal, showMoment: Bool = true) {
+        guard !isVersusRun else { return }
+        let store = MedalStore.shared
+        if medal.group != .places && store.has(medal) { return }
+        let isNew = store.award(medal)
+        if isNew { newMedals.insert(medal, at: 0) }   // newest first
+        if showMoment && (isNew || medal.group == .places) { queueMedalMoment(medal) }
+    }
+
+    /// A medal waits until the one on the screen is gone. A milestone on the screen is removed.
+    private func queueMedalMoment(_ medal: Medal) {
+        milestoneLabel.removeAllActions()
+        milestoneLabel.alpha = 0
+        milestoneLabel.isHidden = true
+        medalQueue.append(medal)
+        if medalShowing == nil { showNextMedalMoment() }
+    }
+
+    private func showNextMedalMoment() {
+        guard !medalQueue.isEmpty else {
+            medalShowing = nil
+            medalMoment.removeAllActions()
+            medalMoment.alpha = 0
+            medalMoment.isHidden = true
+            return
+        }
+        let medal = medalQueue.removeFirst()
+        medalShowing = medal
+        medalMomentPicture.texture = medalTextures[medal]
+        if let ly = medal.placeLightYears {
+            // A place: the distance in the style of the milestone (the name comes from showPlaceName).
+            let gold = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+            let text = NSMutableAttributedString(attributedString: spaced(lightYearsText(ly), size: 48, weight: .light))
+            text.append(spaced(" LY", size: 48, weight: .light, color: gold))
+            medalMomentLabel.attributedText = text
+        } else {
+            medalMomentLabel.attributedText = withoutTrailingKern(spaced(medal.title, size: 20, weight: .bold))
+        }
+        fit(medalMomentLabel, toWidth: size.width * 0.9)   // a long title gets smaller
+        // Blackout: above the dark layer (3.5), like the milestone.
+        medalMoment.zPosition = isBlackout ? 3.6 : 2.5
+        medalMoment.removeAllActions()
+        medalMoment.alpha = 0
+        medalMoment.isHidden = false
+        // The actions stop while the game is paused, so the time of the medal stops too.
+        medalMoment.run(.sequence([
+            .fadeAlpha(to: medalAlpha, duration: medalFadeIn),
+            .wait(forDuration: medalHold),
+            .fadeAlpha(to: 0, duration: medalFadeOut),
+            .run { [weak self] in self?.showNextMedalMoment() }
+        ]), withKey: "medal")
+    }
+
+    /// A crash, a finish, a reset, the lobby, a new run: the medal and all that wait go away.
+    private func clearMedalMoments() {
+        medalQueue.removeAll()
+        medalShowing = nil
+        medalMoment.removeAllActions()
+        medalMoment.alpha = 0
+        medalMoment.isHidden = true
+    }
+
+    /// The medals that depend on the distance or on the run so far (places, levels and Sprint are given where
+    /// they happen). Cheap: one light-year calculation per frame.
+    private func updateMedals() {
+        guard state == .playing, !isVersusRun else { return }
+        let reached = lightYears(Double(distance), mode) + 1e-6
+        switch mode {
+        case .blackout:
+            if reached >= MedalRules.blackoutLightYears { awardMedal(.blackout) }
+        case .oneLife:
+            if reached >= MedalRules.oneLifeLightYears { awardMedal(.oneLife) }
+        case .sprint:
+            break
+        case .adrift, .astray, .forsaken, .eclipse, .comet:
+            if rockHits == 0 && reached >= MedalRules.untouchedLightYears { awardMedal(.untouched) }
+        }
+        // LAST LIGHT: the LY flown with an empty shield, added up over the run. The scale is not linear, so the
+        // difference of two results is added for each frame.
+        if mode.isLevel {
+            let now = lightYears(Double(distance), mode)
+            if shieldPoints == 0 { emptyShieldLightYears += max(0, now - medalLightYears) }
+            medalLightYears = now
+            if emptyShieldLightYears + 1e-6 >= MedalRules.lastLightLightYears { awardMedal(.lastLight) }
+        }
+        // A ghost race (a seeded run also has `activeRace`, but it never gets here).
+        if let race = activeRace, distance > CGFloat(race.distance) { awardMedal(.pastSelf) }
+    }
+
+    /// Rocks that were passed at a very short distance and are gone now.
+    private func countCloseCalls(_ count: Int) {
+        closeCalls += count
+        if closeCalls >= MedalRules.closeCallRocks { awardMedal(.closeCall) }
+    }
+
+    /// A run ended (crash, completed level, Sprint finish) with a distance larger than 0: it goes into the
+    /// logbook, and the logbook medals are checked. A seeded run does not count. They show on the result screen.
+    private func logRun(meters: Int) {
+        guard !isVersusRun, meters > 0 else { return }
+        let log = Logbook.shared
+        log.recordRun(mode: mode, lightYears: lightYears(Double(meters), mode))
+        if log.runs >= MedalRules.oneMoreTimeRuns { awardMedal(.oneMoreTime, showMoment: false) }
+        if log.totalLightYears + 1e-6 >= MedalRules.lightYearsFromHomeTotal {
+            awardMedal(.lightYearsFromHome, showMoment: false)
+        }
+        if log.hasAllModes { awardMedal(.wanderer, showMoment: false) }
+    }
+
+    /// Result screen: the new medals of this run in the top right corner, in line with the lobby button.
+    private func layoutNewMedals() {
+        goMedals.removeAllChildren()
+        let shown = Array(newMedals.prefix(medalResultMax))
+        guard !shown.isEmpty else { return }
+        let gold = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+        let right = size.width / 2 - max(24, safeInset(.right) + 8)
+        let centerY = size.height / 2 - 52   // the center of the lobby button
+        let step = medalResultSize + medalResultGap
+        let left = right - (CGFloat(shown.count) * medalResultSize + CGFloat(shown.count - 1) * medalResultGap)
+        for (i, medal) in shown.enumerated() {
+            let picture = SKSpriteNode(texture: medalTextures[medal],
+                                       size: CGSize(width: medalResultSize, height: medalResultSize))
+            picture.position = CGPoint(x: left + medalResultSize / 2 + CGFloat(i) * step, y: centerY)
+            goMedals.addChild(picture)
+            if medal.group == .levels {
+                // The pictures of the levels have no outer rim: a full gold circle around it.
+                let rim = SKShapeNode(circleOfRadius: medalResultSize * MedalArt.rimRadius)
+                rim.strokeColor = gold
+                rim.fillColor = .clear
+                rim.lineWidth = medalResultSize * MedalArt.rimWidth
+                rim.zPosition = 1
+                picture.addChild(rim)
+            }
+        }
+        let caption = SKLabelNode()
+        caption.attributedText = withoutTrailingKern(spaced(newMedals.count > 1 ? "NEW MEDALS" : "NEW MEDAL",
+                                                            size: 9, weight: .regular))
+        caption.horizontalAlignmentMode = .right
+        caption.verticalAlignmentMode = .center
+        caption.alpha = 0.6
+        caption.position = CGPoint(x: right, y: centerY - medalResultSize / 2 - 9)
+        goMedals.addChild(caption)
     }
 
     // MARK: - Game over screen
@@ -2844,6 +3097,7 @@ final class GameScene: SKScene {
         lobbyIcon.addChild(chevron)
         gameOverPanel.addChild(lobbyIcon)
         gameOverPanel.addChild(goSplitTable)
+        gameOverPanel.addChild(goMedals)
     }
 
     private func layoutGameOverPanel() {
@@ -2861,6 +3115,7 @@ final class GameScene: SKScene {
         let inset = max(24, safeInset(.left) + 8)
         lobbyIcon.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
         lobbyIcon.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
+        layoutNewMedals()
     }
 
     /// Both buttons side by side, or only CONTINUE in the middle when there is no ghost to race.
@@ -3256,6 +3511,7 @@ final class GameScene: SKScene {
             }
             updatePlaces()
             updateMilestones()
+            updateMedals()
         }
         var scrollSpeed = state == .crashed ? speedValue * 0.15 : speedValue
         if state == .finished {
@@ -3342,16 +3598,23 @@ final class GameScene: SKScene {
         nearMissCooldown = max(0, nearMissCooldown - dt)
         var smallestClearance = CGFloat.greatestFiniteMagnitude
         var nearestSurface = CGFloat.greatestFiniteMagnitude   // Sprint: ground or ceiling that is really there
+        // THREAD THE NEEDLE: the same, but ground and ceiling apart (only where they are really there)
+        var groundClearance = CGFloat.greatestFiniteMagnitude
+        var ceilingClearance = CGFloat.greatestFiniteMagnitude
         for dx in [-shipRadius, 0, shipRadius * 1.4] {
             let t = terrain(at: ship.position.x + dx)
             let clearance = min(ship.position.y - t.floorY, t.ceilY - ship.position.y) - shipRadius * 0.8
             smallestClearance = min(smallestClearance, clearance)
             // In open sections they are outside the screen: the screen edge gives no boost.
             if t.floorY > 0 {
-                nearestSurface = min(nearestSurface, ship.position.y - t.floorY - shipRadius * 0.8)
+                let ground = ship.position.y - t.floorY - shipRadius * 0.8
+                nearestSurface = min(nearestSurface, ground)
+                groundClearance = min(groundClearance, ground)
             }
             if t.ceilY < size.height {
-                nearestSurface = min(nearestSurface, t.ceilY - ship.position.y - shipRadius * 0.8)
+                let ceiling = t.ceilY - ship.position.y - shipRadius * 0.8
+                nearestSurface = min(nearestSurface, ceiling)
+                ceilingClearance = min(ceilingClearance, ceiling)
             }
         }
         if mode == .sprint { updateBoost(dt: dt, skimming: nearestSurface < sprintSkimDistance) }
@@ -3369,7 +3632,13 @@ final class GameScene: SKScene {
             let clearance = (dx * dx + dy * dy).squareRoot() - obstacle.radius * 0.88 - shipRadius * 0.8
             if clearance < 0 { hitIndex = i; break }
             smallestClearance = min(smallestClearance, clearance)
-            if mode == .sprint { trackStreak(forRockAt: i, clearance: clearance) }
+            judgeRock(at: i, clearance: clearance)   // all modes: CLOSE CALL; the Sprint streak follows from it
+            // THREAD THE NEEDLE: rock and wall close on opposite sides of the ship, in the same frame.
+            if clearance < MedalRules.needleClearance {
+                let rockIsAbove = obstacle.node.position.y > ship.position.y
+                let wall = rockIsAbove ? groundClearance : ceilingClearance
+                if wall < MedalRules.needleClearance { obstacles[i].needle = true }
+            }
         }
         if let hitIndex {
             hitObstacle(at: hitIndex)
@@ -3383,6 +3652,8 @@ final class GameScene: SKScene {
                 shieldRegenTimer = 0
                 shieldPoints += 1
                 updateShieldDisplay()
+                // SECOND WIND: the shield was gone in this run and is all back now.
+                if shieldPoints == maxShield && shieldWasEmpty { awardMedal(.secondWind) }
             }
         }
 
@@ -3404,14 +3675,22 @@ final class GameScene: SKScene {
         sprintBestSplits = best
     }
 
-    /// Sprint streak: remembers how close the rock came, and when it is behind the ship counts it.
-    /// A near miss adds one (up to the maximum). One rock passed without a near miss is free; a second one
-    /// in a row ends the streak. A hit ends it too (see `hitObstacle`).
-    private func trackStreak(forRockAt index: Int, clearance: CGFloat) {
+    /// Remembers how close the rock came (all modes), and when it is behind the ship judges it one time:
+    /// a near miss when its smallest clearance was below `nearMissDistance`. In Sprint the judgement
+    /// goes on to the streak; the CLOSE CALL medal counts it later (see `updateObstacles`).
+    private func judgeRock(at index: Int, clearance: CGFloat) {
         obstacles[index].minClearance = min(obstacles[index].minClearance, clearance)
         guard !obstacles[index].judged, obstacles[index].node.position.x < ship.position.x else { return }
         obstacles[index].judged = true
-        if obstacles[index].minClearance < nearMissDistance {
+        let isNearMiss = obstacles[index].minClearance < nearMissDistance
+        obstacles[index].nearMiss = isNearMiss
+        if mode == .sprint { trackStreak(nearMiss: isNearMiss) }
+    }
+
+    /// Sprint streak: a near miss adds one (up to the maximum). One rock passed without a near miss is free;
+    /// a second one in a row ends the streak. A hit ends it too (see `hitObstacle`).
+    private func trackStreak(nearMiss: Bool) {
+        if nearMiss {
             streak = min(sprintStreakMax, streak + 1)
             streakMisses = 0
         } else {
@@ -3819,11 +4098,17 @@ final class GameScene: SKScene {
                 warning.isHidden = obstacle.node.position.x < ship.position.x
             }
         }
+        var closeCallsPassed = 0   // CLOSE CALL: judged as a near miss, and the ship did not hit it
+        var needlesPassed = 0      // THREAD THE NEEDLE: the same for the marked rocks
         obstacles.removeAll { obstacle in
             guard obstacle.node.position.x < -obstacle.radius - 20 else { return false }
+            if obstacle.nearMiss { closeCallsPassed += 1 }
+            if obstacle.needle { needlesPassed += 1 }
             obstacle.node.removeFromParent()
             return true
         }
+        if closeCallsPassed > 0, state == .playing { countCloseCalls(closeCallsPassed) }
+        if needlesPassed > 0, state == .playing { awardMedal(.threadTheNeedle) }
         // Spawn after the existing rocks moved, so a new rock is exactly where the beat plan put it.
         if state == .playing {
             if rocksHandedOver { spawnRockOnBeat() } else { replayRecordedRocks() }
@@ -3950,13 +4235,20 @@ final class GameScene: SKScene {
             // The missile moves up to ~30 points a frame, so test the whole stretch it covered.
             if abs(missile.y - ship.position.y) < hitRadius,
                ship.position.x > newX - hitRadius, ship.position.x < oldX + hitRadius {
-                clearMissiles()
-                crash()
-                return
+                // The missile is used up. The ship survives if it still has a shield.
+                missile.head.removeFromParent()
+                missiles.remove(at: index)
+                awardMedal(.directHit, showMoment: false)   // on the result screen, not during the run
+                hitByMissile()
+                if state != .playing { clearMissiles(); return }
+                continue
             }
             if newX < -40 {
                 missile.head.removeFromParent()
                 missiles.remove(at: index)
+                // EVASION: it left the screen without a hit.
+                missilesEvaded += 1
+                if missilesEvaded >= MedalRules.evasionMissiles { awardMedal(.evasion) }
                 continue
             }
             missiles[index] = missile

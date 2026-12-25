@@ -6,6 +6,10 @@ struct LonewingApp: App {
     init() {
         // Before the landing screen reads the levels: keep the levels that are open open.
         GameMode.migrateUnlocks()
+        // The logbook is filled one time from the saved results, then the medals that they deserve.
+        Logbook.shared.fillFromSavedResultsIfNeeded()
+        // The medals that the saved results already deserve (no message).
+        MedalStore.shared.awardFromSavedResults()
     }
 
     var body: some Scene {

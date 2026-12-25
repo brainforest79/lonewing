@@ -72,6 +72,7 @@ struct LandingView: View {
     /// How the last pick happened: 0 = a normal move, +1 / -1 = through the black hole past the last / first mode.
     @State private var wrapDirection = 0
     @State private var showJourney = false
+    @State private var showMedals = false
     #if DEBUG
     @State private var showDebug = false
     @State private var showResetConfirmation = false
@@ -115,6 +116,7 @@ struct LandingView: View {
                         cornerButton(label: "Settings", action: onSettings) { SettingsIcon() }
                         cornerButton(label: "Journey", action: { showJourney = true }) { JourneyIcon() }
                         cornerButton(label: "High scores", action: onScores) { ScoresIcon() }
+                        cornerButton(label: "Medals", action: { showMedals = true }) { MedalsIcon() }
                         Spacer()
                         cornerButton(label: "About", action: onAbout) { AboutIcon() }
                     }
@@ -128,8 +130,13 @@ struct LandingView: View {
                         .transition(.opacity)
                 }
 
+                if showMedals {
+                    MedalsView(onClose: { showMedals = false })
+                        .transition(.opacity)
+                }
+
                 #if DEBUG
-                if !showJourney {   // the debug menu stays out of the journey screen
+                if !showJourney && !showMedals {   // the debug menu stays out of the journey and medal screens
                     VStack {
                         Spacer()
                         HStack(alignment: .bottom) {
@@ -149,7 +156,7 @@ struct LandingView: View {
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 30).onEnded { value in
             // Only clearly horizontal swipes count. Swipe right for the next mode (the ship flies right).
-            guard !showJourney, abs(value.translation.width) > abs(value.translation.height) else { return }
+            guard !showJourney, !showMedals, abs(value.translation.width) > abs(value.translation.height) else { return }
             step(value.translation.width > 0 ? 1 : -1)
         })
         .onAppear {
@@ -321,6 +328,8 @@ struct LandingView: View {
         UserDefaults.standard.set(0, forKey: "sprintBestTime")
         UserDefaults.standard.removeObject(forKey: "sprintBestSplits")
         UserDefaults.standard.set(0, forKey: "ghostDistance")   // the scene also deletes the ghost itself
+        MedalStore.shared.reset()   // all medals go, in memory too
+        Logbook.shared.reset()      // the logbook is zero again, in memory too
         NotificationCenter.default.post(name: .debugResetScore, object: nil)
         results = LandingView.loadResults()   // the route shows the best results again
     }
@@ -696,11 +705,21 @@ private struct JourneyIcon: View {
 private struct JourneyStop {
     let name: String
     let lightYears: Double
-    /// Name of a PNG in Assets/Images.
+    /// Name of a PNG in Assets/Images. A missing file is fine: the stop then shows only its text.
     var image: String? = nil
     var summary: String? = nil
     /// Label / value pairs shown under the summary.
     var facts: [(String, String)] = []
+}
+
+/// The distance of a place, taken from `journeyPlaces` by its name, so the journey screen and a run
+/// always agree. A name that is not in the list is a mistake in the code (debug builds stop here).
+private func placeLightYears(_ name: String) -> Double {
+    guard let place = journeyPlaces.first(where: { $0.name == name }) else {
+        assertionFailure("\"\(name)\" is not in journeyPlaces")
+        return 0
+    }
+    return place.lightYears
 }
 
 /// The journey screen: the stars and objects on the way from home to the center of the Milky Way.
@@ -714,7 +733,7 @@ private struct JourneyView: View {
     /// Nearest first, with the rough distance from home in light-years. More information comes later.
     private let stops: [JourneyStop] = [
         JourneyStop(
-            name: "PROXIMA CENTAURI", lightYears: 4.2, image: "proximaCentauri",
+            name: "PROXIMA CENTAURI", lightYears: placeLightYears("PROXIMA CENTAURI"), image: "proximaCentauri",
             summary: "The closest star to the Sun. A small, dim red dwarf that is far too faint to see "
                 + "without a telescope. It circles the pair Alpha Centauri A and B, and it throws out "
                 + "sudden flares that can make it many times brighter for a few minutes.",
@@ -729,7 +748,7 @@ private struct JourneyView: View {
                     ("WIDTH", "1.7 SUNS"), ("SURFACE", "ABOUT 9,900 K"), ("LIGHT", "25 SUNS"),
                     ("AGE", "ABOUT 250 MILLION YEARS"), ("COMPANION", "SIRIUS B, A WHITE DWARF")]),
         JourneyStop(
-            name: "VEGA", lightYears: 25, image: "vega",
+            name: "VEGA", lightYears: placeLightYears("VEGA"), image: "vega",
             summary: "One of the brightest stars in the northern sky, and a long-time reference for "
                 + "measuring star brightness. It spins so fast that it bulges at its equator, and a "
                 + "disk of dust circles it.",
@@ -752,10 +771,10 @@ private struct JourneyView: View {
                     ("WIDTH", "12 + 9 SUNS"), ("SURFACE", "ABOUT 5,700 K"), ("LIGHT", "80 + 70 SUNS"),
                     ("AGE", "ABOUT 600 MILLION YEARS"), ("STARS", "FOUR")]),
         JourneyStop(
-            name: "ALDEBARAN", lightYears: 65, image: "aldebaran",
+            name: "ALDEBARAN", lightYears: placeLightYears("ALDEBARAN"), image: "aldebaran",
             summary: "The glowing red-orange eye of the bull in the constellation Taurus. An aging "
                 + "giant that seems to sit among the Hyades star cluster but is really much closer to us.",
-            facts: [("DISTANCE", "65 LY"), ("TYPE", "ORANGE GIANT (K5)"), ("MASS", "1.2 SUNS"),
+            facts: [("DISTANCE", "66 LY"), ("TYPE", "ORANGE GIANT (K5)"), ("MASS", "1.2 SUNS"),
                     ("WIDTH", "44 SUNS"), ("SURFACE", "ABOUT 3,900 K"), ("LIGHT", "440 SUNS"),
                     ("AGE", "ABOUT 6.4 BILLION YEARS"), ("PLANETS", "A GIANT PLANET WAS CLAIMED")]),
         JourneyStop(
@@ -767,14 +786,14 @@ private struct JourneyView: View {
                     ("WIDTH", "3.1 SUNS"), ("SURFACE", "ABOUT 12,500 K"), ("LIGHT", "290 SUNS"),
                     ("AGE", "ABOUT 1 BILLION YEARS"), ("STARS", "FOUR")]),
         JourneyStop(
-            name: "SPICA", lightYears: 250, image: "spica",
+            name: "SPICA", lightYears: placeLightYears("SPICA"), image: "spica",
             summary: "The brightest star in Virgo. Two hot, blue stars so close to each other that "
                 + "they are pulled into egg shapes and circle each other every four days.",
             facts: [("DISTANCE", "250 LY"), ("TYPE", "TWO BLUE STARS (B)"), ("MASS", "11 + 7 SUNS"),
                     ("WIDTH", "7 + 4 SUNS"), ("SURFACE", "ABOUT 25,000 K"), ("LIGHT", "12,000 SUNS"),
                     ("AGE", "ABOUT 12 MILLION YEARS"), ("FUTURE", "WILL END AS A SUPERNOVA")]),
         JourneyStop(
-            name: "PLEIADES", lightYears: 444, image: "pleiades",
+            name: "PLEIADES", lightYears: placeLightYears("PLEIADES"), image: "pleiades",
             summary: "The Seven Sisters: a young, bright cluster of hundreds of stars, wrapped in a "
                 + "faint blue haze of dust that reflects their light. Six or seven stars can be seen "
                 + "with the naked eye.",
@@ -791,13 +810,26 @@ private struct JourneyView: View {
                     ("WIDTH", "700 SUNS"), ("SURFACE", "ABOUT 3,500 K"), ("LIGHT", "ABOUT 75,000 SUNS"),
                     ("AGE", "ABOUT 12 MILLION YEARS"), ("COMPANION", "ANTARES B, A BLUE STAR")]),
         JourneyStop(
-            name: "ORION NEBULA", lightYears: 1_344, image: "orionNebula",
+            name: "ORION NEBULA", lightYears: placeLightYears("ORION NEBULA"), image: "orionNebula",
             summary: "A huge cloud of glowing gas where new stars are being born, bright enough to see "
                 + "as a fuzzy star below Orion's belt. At its heart are the hot young stars of the "
                 + "Trapezium.",
-            facts: [("DISTANCE", "1,344 LY"), ("TYPE", "STAR-FORMING NEBULA"), ("WIDTH", "ABOUT 24 LY"),
+            facts: [("DISTANCE", "1,267 LY"), ("TYPE", "STAR-FORMING NEBULA"), ("WIDTH", "ABOUT 24 LY"),
                     ("MASS", "2,000 SUNS OF GAS"), ("AGE", "ABOUT 3 MILLION YEARS"),
                     ("NAME", "M42"), ("NEW STARS", "OVER 700 IN FORMATION")]),
+        JourneyStop(
+            name: "RING NEBULA", lightYears: placeLightYears("RING NEBULA"), image: "ringNebula",
+            summary: "A star like the Sun near the end of its life. It threw off its outer layers, "
+                + "and they now glow as a ring around it. At the center is the small, hot core that is left.",
+            facts: [("DISTANCE", "ABOUT 2,570 LY"), ("TYPE", "PLANETARY NEBULA"), ("WIDTH", "ABOUT 1 LY"),
+                    ("CORE", "ABOUT 125,000 K"), ("FOUND", "1779, CHARLES MESSIER"),
+                    ("NAME", "M57 IN LYRA")]),
+        JourneyStop(
+            name: "LAGOON NEBULA", lightYears: placeLightYears("LAGOON NEBULA"), image: "lagoonNebula",
+            summary: "A huge cloud of gas where new stars are born. The light of its young, massive "
+                + "stars makes the gas glow. In a dark sky, you can just see it without a telescope.",
+            facts: [("DISTANCE", "ABOUT 5,200 LY"), ("TYPE", "STAR-FORMING NEBULA"), ("CLUSTER", "NGC 6530"),
+                    ("FOUND", "1654, G. B. HODIERNA"), ("NAME", "M8 IN SAGITTARIUS")]),
         JourneyStop(
             name: "EAGLE NEBULA", lightYears: 7_000, image: "eagleNebula",
             summary: "A young star cluster inside a glowing cloud of gas. It holds the Pillars of "
@@ -806,15 +838,21 @@ private struct JourneyView: View {
                     ("PILLARS", "4 TO 5 LY TALL"), ("AGE", "ABOUT 5 MILLION YEARS"),
                     ("NAME", "M16 IN SERPENS"), ("NOTE", "THE PILLARS MAY ALREADY BE GONE")]),
         JourneyStop(
-            name: "CARINA NEBULA", lightYears: 8_500, image: "carinaNebula",
+            name: "CARINA NEBULA", lightYears: placeLightYears("CARINA NEBULA"), image: "carinaNebula",
             summary: "One of the largest and brightest nebulae in the sky, much bigger than the Orion "
                 + "Nebula. It holds some of the most massive stars known, among them Eta Carinae, "
                 + "which is close to exploding.",
-            facts: [("DISTANCE", "ABOUT 8,500 LY"), ("TYPE", "STAR-FORMING NEBULA"), ("WIDTH", "ABOUT 300 LY"),
+            facts: [("DISTANCE", "ABOUT 7,500 LY"), ("TYPE", "STAR-FORMING NEBULA"), ("WIDTH", "ABOUT 300 LY"),
                     ("AGE", "ABOUT 3 MILLION YEARS"), ("NAME", "NGC 3372"),
                     ("STAR", "ETA CARINAE, 100 SUNS HEAVY")]),
         JourneyStop(
-            name: "OMEGA CENTAURI", lightYears: 17_000, image: "omegaCentauri",
+            name: "CASSIOPEIA A", lightYears: placeLightYears("CASSIOPEIA A"), image: "cassiopeiaA",
+            summary: "What is left of a massive star that exploded. The pieces still fly outward and "
+                + "hit the gas around them. It is the youngest known remnant of its kind in our galaxy.",
+            facts: [("DISTANCE", "ABOUT 11,000 LY"), ("TYPE", "SUPERNOVA REMNANT"), ("WIDTH", "ABOUT 10 LY"),
+                    ("AGE", "ABOUT 340 YEARS, SEEN FROM EARTH"), ("NAME", "CAS A IN CASSIOPEIA")]),
+        JourneyStop(
+            name: "OMEGA CENTAURI", lightYears: placeLightYears("OMEGA CENTAURI"), image: "omegaCentauri",
             summary: "The biggest and brightest globular cluster of the Milky Way. Millions of very old "
                 + "stars packed into a ball. It may be the leftover core of a small galaxy that "
                 + "was swallowed long ago.",
@@ -822,7 +860,7 @@ private struct JourneyView: View {
                     ("WIDTH", "ABOUT 150 LY"), ("AGE", "ABOUT 12 BILLION YEARS"),
                     ("NAME", "NGC 5139"), ("NOTE", "MAY HIDE A BLACK HOLE")]),
         JourneyStop(
-            name: "MILKY WAY CENTER", lightYears: 26_000, image: "milkyWayCenter",
+            name: "MILKY WAY CENTER", lightYears: placeLightYears("MILKY WAY CENTER"), image: "milkyWayCenter",
             summary: "The end of the journey. The heart of our galaxy is crowded with stars, gas and "
                 + "dust. At its very center sits Sagittarius A*, a black hole millions of times "
                 + "heavier than the Sun, orbited by stars that race around it.",
@@ -1109,6 +1147,29 @@ private struct ScoresIcon: View {
                 context.fill(Path(CGRect(x: size.width * x - barWidth / 2, y: base - size.height * height,
                                          width: barWidth, height: size.height * height)), with: shading)
             }
+        }
+        .frame(width: 44, height: 44)   // same size as the other icons
+    }
+}
+
+/// The medals button icon: a square with a small hexagon and a filled dot.
+private struct MedalsIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let shading = GraphicsContext.Shading.foreground
+            context.stroke(Path(CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)),
+                           with: shading, lineWidth: 2)
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let radius = size.width * 0.28
+            var hexagon = Path()
+            for i in 0..<6 {
+                let angle = CGFloat(i) * .pi / 3 - .pi / 2   // a point at the top
+                let point = CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
+                if i == 0 { hexagon.move(to: point) } else { hexagon.addLine(to: point) }
+            }
+            hexagon.closeSubpath()
+            context.stroke(hexagon, with: shading, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+            context.fill(Path(ellipseIn: CGRect(x: center.x - 3, y: center.y - 3, width: 6, height: 6)), with: shading)
         }
         .frame(width: 44, height: 44)   // same size as the other icons
     }

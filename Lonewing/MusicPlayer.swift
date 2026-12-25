@@ -6,7 +6,11 @@ final class MusicPlayer: NSObject {
 
     static let shared = MusicPlayer()
 
-    private enum Track: String { case lobby = "LobbyMusic", game = "GameMusic" }
+    private enum Track: String {
+        case lobby = "LobbyMusic", game = "GameMusic"
+
+        var fileExtension: String { self == .lobby ? "mp3" : "m4a" }
+    }
 
     // Volume for each part of the game (0.0 to 1.0).
     private let lobbyVolume: Float = 0.6
@@ -40,8 +44,8 @@ final class MusicPlayer: NSObject {
         try? AVAudioSession.sharedInstance().setCategory(.ambient)
 
         for track in [Track.lobby, .game] {
-            guard let url = Bundle.main.url(forResource: track.rawValue, withExtension: "m4a") else {
-                print("MusicPlayer: \(track.rawValue).m4a is not in the app bundle")
+            guard let url = Bundle.main.url(forResource: track.rawValue, withExtension: track.fileExtension) else {
+                print("MusicPlayer: \(track.rawValue).\(track.fileExtension) is not in the app bundle")
                 continue
             }
             do {
