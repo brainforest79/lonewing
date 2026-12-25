@@ -293,6 +293,9 @@ final class GameScene: SKScene {
         var x: CGFloat
         var floorH: CGFloat
         var ceilH: CGFloat
+        /// The edge heights without the sharp teeth, so the teeth do not pile up along the terrain.
+        var floorBase: CGFloat? = nil
+        var ceilBase: CGFloat? = nil
     }
     private var segments: [Segment] = []
     // The terrain is made of straight slopes that change direction now and then (zigzags).
@@ -303,6 +306,8 @@ final class GameScene: SKScene {
     // Terrain comes in sections: each has its own height range for the ground and ceiling.
     private var sectionLeft = 0
     private var floorBand: ClosedRange<CGFloat> = 0...0
+    private var toothPhase = false
+    private let toothHeight: CGFloat = 0.03   // tallest wall tooth, as a part of the screen height
     private var ceilBand: ClosedRange<CGFloat> = 0...0
 
     // Floating rocks in the open space between ground and ceiling.
@@ -310,6 +315,8 @@ final class GameScene: SKScene {
         let node: SKShapeNode
         let radius: CGFloat
         let spin: CGFloat
+        /// Diagonal drift: points up (+) or down (-) for each point the rock moves to the left.
+        var driftY: CGFloat = 0
         /// Sprint only: the beat on which the rock reaches the ship.
         var targetBeat: Int? = nil
         /// Sprint: the smallest clearance to the ship so far, and whether the rock was already counted for the streak.
@@ -317,6 +324,18 @@ final class GameScene: SKScene {
         var judged = false
     }
     private var obstacles: [Obstacle] = []
+    // Missiles: a "!" and an arrow show a lane at the right edge, then after a short wait a white
+    // square shoots along the lane with a trail of squares. A hit kills at once, shield or not.
+    private struct Missile {
+        let warning: SKNode          // the "!", the arrow and the dotted lane
+        let head: SKSpriteNode
+        let y: CGFloat
+        var timeLeft: CGFloat        // warning time left; when it is 0 the missile flies
+        var flying = false
+    }
+    private var missiles: [Missile] = []
+    private var missileTimer: CGFloat = 15   // seconds until the next warning
+    private let missileWarnTime: CGFloat = 1.8
     private var nextRockBeat = 0   // beat (0...499) on which the next rock reaches the ship
     private var musicTime: TimeInterval = 0   // position in the current loop of the song
 
@@ -555,6 +574,13 @@ final class GameScene: SKScene {
     private let streakBig = SKLabelNode(fontNamed: "Menlo-Bold")     // the same, large and dimmed in the middle
     private let placeLabel = SKLabelNode()                           // the name of a place on the journey
     private var nextPlaceIndex = 0                                   // the next place in `journeyPlaces`
+    private let milestoneLabel = SKLabelNode()                       // the distance in the middle, every 520 LY
+    private var lastMilestone = 0                                    // the last multiple of 520 LY that was passed
+    private let milestoneLY: Double = 520
+    private let colorChangeLY: Double = 1040                         // the colors change every 1040 LY
+    private var shownHue: CGFloat?                                   // the hue on screen; nil = take the target at once
+    /// One hue for each 1040 LY, in turn: purple, brown, olive, rust, slate, plum.
+    private let journeyHues: [CGFloat] = [0.74, 0.07, 0.20, 0.99, 0.52, 0.85]
     private let flash = SKSpriteNode(color: .white, size: .zero)
     private lazy var glowTexture: SKTexture = GameScene.makeGlowTexture()
     private lazy var squareTexture: SKTexture = GameScene.makeSquareTexture()
@@ -670,8 +696,9 @@ final class GameScene: SKScene {
 
         // Ground and ceiling: a dark filled shape with a thick edge line.
         for wall in [topWall, bottomWall] {
-            wall.lineWidth = 6
-            wall.lineJoin = .round
+            wall.lineWidth = 7
+            wall.lineJoin = .miter
+            wall.miterLimit = 10
             wall.zPosition = 1
             addChild(wall)
         }
@@ -808,6 +835,15 @@ final class GameScene: SKScene {
         placeLabel.alpha = 0
         placeLabel.isHidden = true
         cam.addChild(placeLabel)
+
+        // The distance, every 520 LY: in the middle, behind the rocks (3) and the ship (5).
+        milestoneLabel.horizontalAlignmentMode = .center
+        milestoneLabel.verticalAlignmentMode = .center
+        milestoneLabel.position = CGPoint(x: 0, y: 0)
+        milestoneLabel.zPosition = 2.5
+        milestoneLabel.alpha = 0
+        milestoneLabel.isHidden = true
+        cam.addChild(milestoneLabel)
 
         flash.alpha = 0
         flash.zPosition = 90
@@ -2109,6 +2145,9 @@ final class GameScene: SKScene {
         // The first place that is farther than the start of this run (0 LY, or the start of the level).
         let startLightYears = lightYears(0, mode)
         nextPlaceIndex = journeyPlaces.firstIndex { $0.lightYears > startLightYears } ?? journeyPlaces.count
+        lastMilestone = Int(startLightYears / milestoneLY + 1e-6)
+        shownHue = nil
+        missileTimer = CGFloat.random(in: 14...20)
         MusicPlayer.shared.game()
         MusicPlayer.shared.startThrusters()
         // The game track may only have started playing now: take its position straight away.
@@ -2512,11 +2551,16 @@ final class GameScene: SKScene {
 
     /// A crash or a finish: the name goes away quickly.
     private func fadeOutPlaceName() {
+        milestoneLabel.removeAllActions()
+        milestoneLabel.run(.fadeAlpha(to: 0, duration: 0.2))
         placeLabel.removeAllActions()
         placeLabel.run(.fadeAlpha(to: 0, duration: 0.2))
     }
 
     private func hidePlaceNameNow() {
+        milestoneLabel.removeAllActions()
+        milestoneLabel.alpha = 0
+        milestoneLabel.isHidden = true
         placeLabel.removeAllActions()
         placeLabel.alpha = 0
         placeLabel.isHidden = true
@@ -2532,6 +2576,31 @@ final class GameScene: SKScene {
             nextPlaceIndex += 1
         }
         if let latest { showPlaceName(journeyPlaces[latest].name) }
+    }
+
+    /// The five levels only: every 520 LY the distance shows in the middle of the screen for a moment.
+    /// The level's own last point is skipped, because the level ends there.
+    private func updateMilestones() {
+        guard state == .playing, GameMode.levels.contains(mode) else { return }
+        let reached = lightYears(Double(distance), mode)
+        let end = mode.journeyStart + GameMode.levelLightYears
+        let passed = Int(max(0, reached) / milestoneLY + 1e-6)
+        guard passed > lastMilestone else { return }
+        lastMilestone = passed
+        let value = Double(passed) * milestoneLY
+        guard value < end - 1 else { return }
+        let gold = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+        let text = NSMutableAttributedString(attributedString: spaced("\(Int(value))", size: 48, weight: .light))
+        text.append(spaced(" LY", size: 48, weight: .light, color: gold))
+        milestoneLabel.removeAllActions()
+        milestoneLabel.attributedText = text
+        milestoneLabel.zPosition = isBlackout ? 3.6 : 2.5
+        milestoneLabel.isHidden = false
+        milestoneLabel.run(.sequence([
+            .fadeAlpha(to: 0.85, duration: 0.2),
+            .wait(forDuration: 1.8),
+            .fadeAlpha(to: 0, duration: 0.5)
+        ]))
     }
 
     // MARK: - Game over screen
@@ -2943,6 +3012,7 @@ final class GameScene: SKScene {
                 completeLevel()
             }
             updatePlaces()
+            updateMilestones()
         }
         var scrollSpeed = state == .crashed ? speedValue * 0.15 : speedValue
         if state == .finished {
@@ -2959,6 +3029,7 @@ final class GameScene: SKScene {
         updateSpeedLines(speed: scrollSpeed, dt: dt)
         updateParallax(scrolled: scrollSpeed * step)
         updateObstacles(scrolled: scrollSpeed * step, dt: dt)
+        updateMissiles(dt: dt)
         updateColors()
         updateCamera(dt: dt)
         rebuildWalls()
@@ -3208,12 +3279,19 @@ final class GameScene: SKScene {
         if sectionLeft <= 0 { startSection() }
         sectionLeft -= 1
 
-        let f = stepEdge(last.floorH, slope: &floorSlope, run: &floorRun,
+        let f = stepEdge(last.floorBase ?? last.floorH, slope: &floorSlope, run: &floorRun,
                          lower: floorBand.lowerBound, upper: floorBand.upperBound)
-        var c = stepEdge(last.ceilH, slope: &ceilSlope, run: &ceilRun,
+        var c = stepEdge(last.ceilBase ?? last.ceilH, slope: &ceilSlope, run: &ceilRun,
                          lower: ceilBand.lowerBound, upper: ceilBand.upperBound)
         c = min(c, max(0, h - minOpen - f))
-        return Segment(x: last.x + segmentSpacing, floorH: f, ceilH: c)
+        // Sharp teeth: every second point of a visible wall is pushed out a little (floor and ceiling
+        // on opposite points). The walk above continues from the smooth value.
+        toothPhase.toggle()
+        let tooth = h * toothHeight
+        let floorTooth = (toothPhase && f > 1) ? tooth * CGFloat.random(in: 0.4...1) : 0
+        let ceilTooth = (!toothPhase && c > 1) ? tooth * CGFloat.random(in: 0.4...1) : 0
+        return Segment(x: last.x + segmentSpacing, floorH: f + floorTooth, ceilH: c + ceilTooth,
+                       floorBase: f, ceilBase: c)
     }
 
     /// Picks what the next stretch of terrain looks like: ground only, ceiling only,
@@ -3309,9 +3387,12 @@ final class GameScene: SKScene {
     private enum SpawnPlan { case rock(GhostRun.Rock), noRoom, onScreen }
 
     private let shieldScale: CGFloat = 1.25
+    private let rockDriftChance: CGFloat = 0.3   // chance that a rock drifts (doubles at full speed)
+    private let rockDriftSpeed: CGFloat = 1.6    // a drifting rock moves this many times faster than the terrain
+    private var pendingDrift: Bool?              // whether the next rock drifts; chosen once per rock
 
     /// `forceSmall`: the second rock of a pair (FORSAKEN) is always small.
-    private func planObstacle(atX x: CGFloat, forceSmall: Bool = false) -> SpawnPlan {
+    private func planObstacle(atX x: CGFloat, forceSmall: Bool = false, drifting: Bool = false) -> SpawnPlan {
         // Large rocks are rare, big and wrapped in a shield; small rocks are small.
         let isLarge = !forceSmall && CGFloat.random(in: 0..<1) < tuning.largeRock
         let rockRadius = isLarge ? CGFloat.random(in: 50...(58 + 14 * progress)) : CGFloat.random(in: 16...(22 + 8 * progress))
@@ -3351,8 +3432,38 @@ final class GameScene: SKScene {
         let outline = GameScene.asteroidOutline(radius: rockRadius)
         let y = CGFloat.random(in: (floorTop + radius + 10)...(ceilBottom - radius - 10))
         let spin = CGFloat.random(in: -0.6...0.6)
+        // A drifting rock flies one straight diagonal line, faster than the terrain scrolls, so it also
+        // crosses the terrain diagonally towards the ground or the ceiling. Try a few slopes and use the
+        // first one that stays clear of the walls until the rock leaves the screen.
+        var drift: CGFloat?
+        if drifting {
+            for _ in 0..<8 {
+                let slope = CGFloat.random(in: 0.2...0.45) * (Bool.random() ? 1 : -1)
+                if isDriftPathClear(x: x, y: y, radius: radius, slope: slope) { drift = slope; break }
+            }
+            if drift == nil { return .noRoom }
+        }
         return .rock(GhostRun.Rock(courseX: x - ship.position.x + courseOffset, y: y, radius: rockRadius,
-                                   isLarge: isLarge, spin: spin, outline: outline))
+                                   isLarge: isLarge, spin: spin, outline: outline, drift: drift))
+    }
+
+    /// Checks the whole flight of a drifting rock against the terrain. The terrain scrolls at speed 1 and the
+    /// rock at `rockDriftSpeed`, so seen from the terrain the rock moves left by (rockDriftSpeed - 1) of the
+    /// scrolled distance and up or down by slope * rockDriftSpeed of it.
+    private func isDriftPathClear(x: CGFloat, y: CGFloat, radius: CGFloat, slope: CGFloat) -> Bool {
+        let margin: CGFloat = 8
+        let end = (x + radius + 20) / rockDriftSpeed
+        var s: CGFloat = 0
+        while s <= end {
+            let px = x - (rockDriftSpeed - 1) * s
+            let py = y + slope * rockDriftSpeed * s
+            for dx in [-radius, 0, radius] {
+                let t = terrain(at: px + dx)
+                if py - radius < t.floorY + margin || py + radius > t.ceilY - margin { return false }
+            }
+            s += 16
+        }
+        return true
     }
 
     /// Part two: builds the rock's node from given values and adds it at screen position x.
@@ -3361,7 +3472,7 @@ final class GameScene: SKScene {
         let radius = isLarge ? rock.radius * shieldScale : rock.radius
         let rockPath = GameScene.closedPath(through: rock.outline)
         let node = SKShapeNode(path: rockPath)
-        node.lineWidth = 3
+        node.lineWidth = 5
         node.lineJoin = .miter
         node.miterLimit = 10
         if isLarge {
@@ -3393,7 +3504,7 @@ final class GameScene: SKScene {
         node.zPosition = 3
         node.position = CGPoint(x: x, y: rock.y)
         addChild(node)
-        obstacles.append(Obstacle(node: node, radius: radius, spin: rock.spin, targetBeat: targetBeat))
+        obstacles.append(Obstacle(node: node, radius: radius, spin: rock.spin, driftY: rock.drift ?? 0, targetBeat: targetBeat))
     }
 
     /// Ghost race: the recorded rocks come back where and when they were, without a room check.
@@ -3416,7 +3527,9 @@ final class GameScene: SKScene {
     }
 
     private func updateObstacles(scrolled: CGFloat, dt: CGFloat) {
-        for obstacle in obstacles {
+        for index in obstacles.indices {
+            let obstacle = obstacles[index]
+            let oldX = obstacle.node.position.x
             // Sprint: a rock on its way floats toward the ship at its own speed and arrives on its beat.
             // The music clock was already updated this frame. After the beat it moves with the tunnel.
             var remaining: TimeInterval = 0
@@ -3430,7 +3543,11 @@ final class GameScene: SKScene {
                 obstacle.node.position.x = shipX + (obstacle.node.position.x - shipX)
                     * CGFloat(remaining / (remaining + TimeInterval(dt)))
             } else {
-                obstacle.node.position.x -= scrolled
+                obstacle.node.position.x -= scrolled * (obstacle.driftY != 0 ? rockDriftSpeed : 1)
+            }
+            if obstacle.driftY != 0 {
+                // One straight diagonal line: up or down by the distance the rock moved to the left.
+                obstacle.node.position.y += obstacle.driftY * (oldX - obstacle.node.position.x)
             }
             obstacle.node.zRotation += obstacle.spin * dt
             if let warning = obstacle.node.childNode(withName: "warning") {
@@ -3454,6 +3571,150 @@ final class GameScene: SKScene {
         if state == .playing {
             if rocksHandedOver { spawnRockOnBeat() } else { replayRecordedRocks() }
         }
+    }
+
+    // MARK: - Missiles
+
+    private func clearMissiles() {
+        for missile in missiles {
+            missile.warning.removeFromParent()
+            missile.head.removeFromParent()
+        }
+        missiles.removeAll()
+    }
+
+    /// Picks a lane near the ship that is open ground-to-ceiling across the whole screen, and shows the warning.
+    private func spawnMissileWarning() {
+        var floorTop: CGFloat = 0
+        var ceilBottom = size.height
+        for x in stride(from: CGFloat(0), through: size.width + 200, by: 50) {
+            let t = terrain(at: x)
+            floorTop = max(floorTop, t.floorY)
+            ceilBottom = min(ceilBottom, t.ceilY)
+        }
+        let low = floorTop + 30, high = ceilBottom - 30
+        guard low < high else { missileTimer = 1; return }   // no open lane right now: try again soon
+        let y = min(max(ship.position.y + CGFloat.random(in: -70...70), low), high)
+        let gold = UIColor(red: 1, green: 0.75, blue: 0.1, alpha: 1)
+
+        let warning = SKNode()
+        warning.zPosition = 3.7   // above the dark layer, so it shows in Blackout and Eclipse too
+        let lanePath = CGMutablePath()
+        lanePath.move(to: CGPoint(x: 0, y: y))
+        lanePath.addLine(to: CGPoint(x: size.width, y: y))
+        let lane = SKShapeNode(path: lanePath.copy(dashingWithPhase: 0, lengths: [3, 9]))
+        lane.strokeColor = UIColor(white: 1, alpha: 0.3)
+        lane.lineWidth = 2
+        warning.addChild(lane)
+
+        let indicator = SKNode()
+        indicator.position = CGPoint(x: size.width - 40, y: y)
+        let ring = SKShapeNode(circleOfRadius: 17)
+        ring.strokeColor = gold
+        ring.lineWidth = 3
+        indicator.addChild(ring)
+        let mark = SKLabelNode(text: "!")
+        mark.fontName = "AvenirNext-Heavy"
+        mark.fontSize = 22
+        mark.fontColor = gold
+        mark.verticalAlignmentMode = .center
+        mark.horizontalAlignmentMode = .center
+        indicator.addChild(mark)
+        let arrowPath = CGMutablePath()
+        arrowPath.move(to: CGPoint(x: -30, y: 0))
+        arrowPath.addLine(to: CGPoint(x: -150, y: 0))
+        arrowPath.move(to: CGPoint(x: -140, y: 8))
+        arrowPath.addLine(to: CGPoint(x: -150, y: 0))
+        arrowPath.addLine(to: CGPoint(x: -140, y: -8))
+        let arrow = SKShapeNode(path: arrowPath)
+        arrow.strokeColor = .white
+        arrow.lineWidth = 2
+        indicator.addChild(arrow)
+        indicator.run(.repeatForever(.sequence([.fadeAlpha(to: 0.35, duration: 0.2), .fadeAlpha(to: 1, duration: 0.2)])))
+        warning.addChild(indicator)
+        addChild(warning)
+
+        // The missile itself: a white square with a soft glow, hidden until it launches.
+        let head = SKSpriteNode(color: .white, size: CGSize(width: 22, height: 22))
+        let glow = SKSpriteNode(texture: glowTexture, size: CGSize(width: 90, height: 90))
+        glow.blendMode = .add
+        glow.alpha = 0.6
+        head.addChild(glow)
+        head.zPosition = 3.6
+        head.isHidden = true
+        addChild(head)
+        missiles.append(Missile(warning: warning, head: head, y: y, timeLeft: missileWarnTime))
+    }
+
+    private func updateMissiles(dt: CGFloat) {
+        guard state == .playing else {
+            if !missiles.isEmpty { clearMissiles() }   // crash, finish or reset: nothing stays
+            return
+        }
+        // No missiles in Sprint (its rocks are timed to the beat) or while racing a ghost (it never met them).
+        if mode != .sprint, activeRace == nil, runTime > 0 {
+            missileTimer -= dt
+            if missileTimer <= 0 {
+                missileTimer = CGFloat.random(in: 8...13) * (1 - 0.4 * progress)
+                spawnMissileWarning()
+            }
+        }
+
+        let speed = max(1300, size.width * 1.7)
+        let hitRadius: CGFloat = 12 + shipRadius * 0.8
+        var index = 0
+        while index < missiles.count {
+            var missile = missiles[index]
+            if !missile.flying {
+                missile.timeLeft -= dt
+                if missile.timeLeft <= 0 {
+                    missile.flying = true
+                    missile.warning.removeFromParent()
+                    missile.head.position = CGPoint(x: size.width + 30, y: missile.y)
+                    missile.head.isHidden = false
+                }
+                missiles[index] = missile
+                index += 1
+                continue
+            }
+            let oldX = missile.head.position.x
+            let newX = oldX - speed * dt
+            missile.head.position.x = newX
+            missile.head.zRotation += 9 * dt
+            spawnMissileTrail(at: missile.head.position)
+
+            // The missile moves up to ~25 points a frame, so test the whole stretch it covered.
+            if abs(missile.y - ship.position.y) < hitRadius,
+               ship.position.x > newX - hitRadius, ship.position.x < oldX + hitRadius {
+                clearMissiles()
+                crash()
+                return
+            }
+            if newX < -40 {
+                missile.head.removeFromParent()
+                missiles.remove(at: index)
+                continue
+            }
+            missiles[index] = missile
+            index += 1
+        }
+    }
+
+    /// One tumbling square that stays where the missile was and fades out.
+    private func spawnMissileTrail(at point: CGPoint) {
+        let side = CGFloat.random(in: 6...16)
+        let piece = SKSpriteNode(color: .white, size: CGSize(width: side, height: side))
+        piece.position = CGPoint(x: point.x + 10, y: point.y + CGFloat.random(in: -4...4))
+        piece.zRotation = CGFloat.random(in: 0..<(.pi))
+        piece.alpha = 0.6
+        piece.zPosition = 3.55
+        addChild(piece)
+        piece.run(.sequence([
+            .group([.fadeOut(withDuration: 0.5),
+                    .rotate(byAngle: CGFloat.random(in: -2...2), duration: 0.5),
+                    .scale(to: 0.3, duration: 0.5)]),
+            .removeFromParent()
+        ]))
     }
 
     // MARK: - Blackout light
@@ -3657,16 +3918,22 @@ final class GameScene: SKScene {
         let spawnDistance = size.width + rockSpawnOffset - ship.position.x
         let time = timeUntilBeat(nextRockBeat)
         if hasBeatPassed(time) {
+            pendingDrift = nil
             skipToReachableBeat(spawnDistance: spawnDistance)
             return
         }
         let rockDistance = distanceScrolled(over: time)
-        guard rockDistance <= spawnDistance else { return }
-
-        let x = ship.position.x + rockDistance
+        // A drifting rock is faster, so it starts further away to still reach the ship on its beat.
+        // Not in Sprint, where rocks already move on their own.
+        let drifting = pendingDrift ?? (mode != .sprint
+            && CGFloat.random(in: 0..<1) < rockDriftChance * (1 + progress))
+        pendingDrift = drifting
+        let x = ship.position.x + rockDistance * (drifting ? rockDriftSpeed : 1)
+        guard x - ship.position.x <= spawnDistance else { return }
+        pendingDrift = nil
         // A rock on an odd beat is the second rock of a pair: always small.
         let placedBeat = nextRockBeat
-        switch planObstacle(atX: x, forceSmall: placedBeat % 2 != 0) {
+        switch planObstacle(atX: x, forceSmall: placedBeat % 2 != 0, drifting: drifting) {
         case .rock(let rock):
             if recording != nil {
                 if recording?.firstRockTime == nil, recording?.rocks.isEmpty == true {
@@ -3723,9 +3990,9 @@ final class GameScene: SKScene {
         switch backgroundStyle {
         case .classic:
             specs = [
-                (0.10, 0.03, 0.34, 0.33, [2, 5, 11]),
-                (0.22, 0.06, 0.28, 0.28, [3, 7, 17]),
-                (0.38, 0.10, 0.22, 0.23, [4, 9, 23])
+                (0.10, 0.03, 0.34, 0.345, [2, 5, 11]),
+                (0.22, 0.06, 0.28, 0.325, [3, 7, 17]),
+                (0.38, 0.10, 0.22, 0.30, [4, 9, 23])
             ]
         case .calm:
             // Two layers of low, smooth rolling hills.
@@ -3745,7 +4012,7 @@ final class GameScene: SKScene {
                 let node = SKShapeNode()
                 node.lineWidth = 0
                 node.strokeColor = .clear
-                node.path = ridgePath(isTop: isTop, height: size.height * spec.2, waves: spec.4)
+                node.path = ridgePath(isTop: isTop, height: size.height * spec.2, waves: spec.4, jagged: backgroundStyle != .calm)
                 // Behind the terrain (z 1); nearer layers are drawn later.
                 node.zPosition = -0.5 + CGFloat(index) * 0.1
                 addChild(node)
@@ -3787,13 +4054,20 @@ final class GameScene: SKScene {
             return
         }
 
-        // Light beams: wide, faint, tilted, and very slow.
-        for _ in 0..<3 {
-            let beam = SKSpriteNode(color: .white, size: CGSize(width: size.width * CGFloat.random(in: 0.12...0.25),
+        // A big pale crescent, very slow, like a huge planet ring far behind everything.
+        let crescent = SKSpriteNode(texture: GameScene.makeCrescentTexture(), size: CGSize(width: size.height * 2.4, height: size.height * 2.4))
+        crescent.alpha = 0.11
+        crescent.zPosition = -0.95
+        crescent.position = CGPoint(x: size.width * CGFloat.random(in: 0.2...0.6), y: size.height * 0.75)
+        addChild(crescent)
+        drifters.append(Drifter(node: crescent, speedFactor: 0.03, baseY: crescent.position.y, verticalFactor: 0.01))
+
+        // Tilted pale slabs: wide, faint and very slow.
+        for _ in 0..<2 {
+            let beam = SKSpriteNode(color: .white, size: CGSize(width: size.width * CGFloat.random(in: 0.12...0.2),
                                                                   height: size.height * 2.5))
             beam.zRotation = 0.55
-            beam.alpha = CGFloat.random(in: 0.03...0.07)
-            beam.blendMode = .add
+            beam.alpha = CGFloat.random(in: 0.05...0.09)
             beam.zPosition = -0.9
             beam.position = CGPoint(x: CGFloat.random(in: 0...size.width), y: size.height / 2)
             addChild(beam)
@@ -3816,7 +4090,7 @@ final class GameScene: SKScene {
     }
 
     /// A ridge line two screen-widths long whose second half repeats the first.
-    private func ridgePath(isTop: Bool, height: CGFloat, waves: [Int]) -> CGPath {
+    private func ridgePath(isTop: Bool, height: CGFloat, waves: [Int], jagged: Bool = false) -> CGPath {
         let width = size.width
         let phases = waves.map { _ in CGFloat.random(in: 0..<(2 * .pi)) }
         let overscan: CGFloat = 400   // extra fill so vertical parallax never shows a gap
@@ -3828,6 +4102,12 @@ final class GameScene: SKScene {
             for (i, k) in waves.enumerated() {
                 let amplitude = 1 / CGFloat(i + 1)
                 sum += amplitude * sin(2 * .pi * CGFloat(k) * x / width + phases[i])
+            }
+            // Jagged ridges get a small zigzag on top; the period divides the width, so the ridge repeats.
+            if jagged {
+                let period = width / (width / 44).rounded()
+                let phase = x.truncatingRemainder(dividingBy: period) / period
+                sum += 0.5 * (abs(phase - 0.5) * 4 - 1)
             }
             // Map roughly -1.8...1.8 to 0...height.
             let normalized = min(max((sum + 1.8) / 3.6, 0), 1)
@@ -3890,13 +4170,28 @@ final class GameScene: SKScene {
         // The calm and night backgrounds keep one steady hue.
         let hue: CGFloat
         switch backgroundStyle {
-        case .classic: hue = 0.53 + 0.42 * progress
+        case .classic:
+            // The five levels change hue every 1040 LY (fading over a second or two);
+            // the special modes move from purple to red-brown as the speed increases.
+            let target: CGFloat
+            if GameMode.levels.contains(mode) {
+                let step = Int(max(0, lightYears(Double(distance), mode)) / colorChangeLY + 1e-6)
+                target = journeyHues[step % journeyHues.count]
+            } else {
+                target = (0.74 + 0.28 * progress).truncatingRemainder(dividingBy: 1)
+            }
+            var current = shownHue ?? target
+            var diff = target - current
+            diff -= diff.rounded()   // the short way around the color wheel
+            current = (current + diff * 0.04 + 1).truncatingRemainder(dividingBy: 1)
+            shownHue = current
+            hue = current
         case .calm: hue = 0.55
         case .nightSky: hue = 0.70
         }
         let neon = UIColor(hue: hue, saturation: 0.85, brightness: 1, alpha: 1)
         // Open, muted space; the terrain is dark with a lighter edge line.
-        let rockEdge = UIColor(hue: hue, saturation: 0.35, brightness: 0.42, alpha: 1)
+        let rockEdge = UIColor(hue: hue, saturation: 0.25, brightness: 0.28, alpha: 1)
         // Blackout: lighter edges, because the player only has a short time to read the shapes.
         var baseEdge = isBlackout ? GameScene.blend(rockEdge, .white, 0.5) : rockEdge
         // Eclipse: almost black walls; the near-miss flash still shows the edge for a short time.
@@ -3905,20 +4200,20 @@ final class GameScene: SKScene {
         }
         let edge = edgeFlash > 0 ? GameScene.blend(baseEdge, .white, edgeFlash) : baseEdge
 
-        backgroundColor = UIColor(hue: hue, saturation: 0.55, brightness: backgroundStyle == .nightSky ? 0.16 : 0.40, alpha: 1)
+        backgroundColor = UIColor(hue: hue, saturation: backgroundStyle == .nightSky ? 0.55 : 0.3, brightness: backgroundStyle == .nightSky ? 0.16 : 0.37, alpha: 1)
         let fill = isEclipse
             ? UIColor(hue: hue, saturation: eclipseWallSaturation, brightness: eclipseWallBrightness, alpha: 1)
-            : UIColor(hue: hue, saturation: 0.3, brightness: 0.17, alpha: 1)
+            : UIColor(hue: hue, saturation: 0.2, brightness: 0.08, alpha: 1)
         for wall in [topWall, bottomWall] {
             wall.fillColor = fill
             wall.strokeColor = edge
         }
         for layer in parallaxLayers {
-            layer.node.fillColor = UIColor(hue: hue, saturation: 0.55, brightness: layer.brightness, alpha: 1)
+            layer.node.fillColor = UIColor(hue: hue, saturation: 0.3, brightness: layer.brightness, alpha: 1)
         }
         // Eclipse: solid white rocks, fill and edge, no glow.
         let eclipseRock = UIColor(white: eclipseRockWhite, alpha: 1)
-        let rockFill = isEclipse ? eclipseRock : UIColor(hue: hue, saturation: 0.3, brightness: 0.1, alpha: 1)
+        let rockFill = isEclipse ? eclipseRock : UIColor(hue: hue, saturation: 0.2, brightness: 0.07, alpha: 1)
         for obstacle in obstacles {
             obstacle.node.fillColor = rockFill
             obstacle.node.strokeColor = isEclipse ? eclipseRock : edge
@@ -4081,6 +4376,19 @@ final class GameScene: SKScene {
     }
 
     /// A small white square, used for flat particles (tinted by the emitter's color).
+    /// A thick pale arc (the lower part of a ring), cut off at both ends.
+    private static func makeCrescentTexture(size: CGFloat = 512) -> SKTexture {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { context in
+            UIColor.white.setStroke()
+            let path = UIBezierPath(arcCenter: CGPoint(x: size / 2, y: size / 2), radius: size * 0.38,
+                                    startAngle: 0.05 * .pi, endAngle: 0.95 * .pi, clockwise: true)
+            path.lineWidth = size * 0.1
+            path.lineCapStyle = .butt
+            path.stroke()
+        }
+        return SKTexture(image: image)
+    }
+
     private static func makeSquareTexture(size: CGFloat = 8) -> SKTexture {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
         let image = renderer.image { ctx in

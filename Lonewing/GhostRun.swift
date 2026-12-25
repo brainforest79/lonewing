@@ -17,6 +17,8 @@ struct GhostRun: Codable, Sendable {
         var spin: CGFloat
         /// Corner points of the rock outline (around the origin).
         var outline: [CGPoint]
+        /// Diagonal drift (see `Obstacle.driftY`); nil for older recordings and rocks that do not drift.
+        var drift: CGFloat?
     }
 
     /// A rock the ship hit: at which distance (meters) and whether it was a large one.
