@@ -155,7 +155,7 @@ final class GameScene: SKScene {
     static let levelLength: CGFloat = 7200
     private var levelLength: CGFloat { GameScene.levelLength }
     // The name of a place on the journey: fade in, stay, fade out (seconds), and its highest alpha.
-    private let placeFadeIn: TimeInterval = 0.15
+    private let placeSlideTime: TimeInterval = 0.8   // the name slides from the middle to the corner
     private let placeHold: TimeInterval = 1.8
     private let placeFadeOut: TimeInterval = 0.35
     private let placeAlpha: CGFloat = 0.6
@@ -501,6 +501,14 @@ final class GameScene: SKScene {
     private let recordMarker = SKNode()
     private let recordLine = SKShapeNode()
     private let crashMarker = SKNode()
+    // Places of the journey: a white dotted line with the name beside it, for the next few places ahead.
+    private struct PlaceMarker {
+        let node: SKNode
+        let line: SKShapeNode
+        let label: SKLabelNode
+        var placeIndex = -1   // which entry of `journeyPlaces` the label shows now
+    }
+    private var placeMarkers: [PlaceMarker] = []
     private let crashLine = SKShapeNode()
     private let finishMarker = SKNode()
     private let finishLine = SKShapeNode()
@@ -829,7 +837,7 @@ final class GameScene: SKScene {
         cam.addChild(streakBig)
 
         // The name of a place: one line near the bottom edge, behind the rocks (3) and the ship (5).
-        placeLabel.horizontalAlignmentMode = .center
+        placeLabel.horizontalAlignmentMode = .right
         placeLabel.verticalAlignmentMode = .center
         placeLabel.zPosition = 2.5
         placeLabel.alpha = 0
@@ -892,6 +900,7 @@ final class GameScene: SKScene {
         let red = UIColor(red: 1, green: 0.35, blue: 0.35, alpha: 1)
         buildMarker(recordMarker, line: recordLine, color: gold, glyph: GameScene.trophyPath())
         buildMarker(crashMarker, line: crashLine, color: red, glyph: GameScene.crossPath())
+        buildPlaceMarkers()
         buildIndicator(recordIndicator, label: recordIndicatorLabel, color: gold, glyph: GameScene.trophyPath())
         buildIndicator(crashIndicator, label: crashIndicatorLabel, color: red, glyph: GameScene.crossPath())
         buildMarker(finishMarker, line: finishLine, color: .white, glyph: GameScene.flagPath())
@@ -1118,6 +1127,78 @@ final class GameScene: SKScene {
         recordLine.path = dashed
         crashLine.path = dashed
         finishLine.path = dashed
+        for marker in placeMarkers { marker.line.path = dashed }
+    }
+
+    private func buildPlaceMarkers() {
+        for _ in 0..<4 {
+            let node = SKNode()
+            node.zPosition = 3
+            node.isHidden = true
+            let line = SKShapeNode()
+            line.strokeColor = UIColor(white: 1, alpha: 0.8)
+            line.lineWidth = 3
+            node.addChild(line)
+            let label = SKLabelNode()
+            label.horizontalAlignmentMode = .left
+            label.verticalAlignmentMode = .center
+            label.position = CGPoint(x: 14, y: 0)   // beside the line, in the middle of the screen
+            node.addChild(label)
+            addChild(node)
+            placeMarkers.append(PlaceMarker(node: node, line: line, label: label))
+        }
+        layoutMarkerLines()
+    }
+
+    /// Meters into the run where a place of the journey is, or nil when it is not in this run
+    /// (the inverse of `lightYears(_:_:)`; the end of a level has its finish flag instead).
+    private func meters(forLightYears ly: Double) -> Double? {
+        let length = Double(GameScene.levelLength)
+        let m: Double
+        switch mode {
+        case .adrift:
+            m = length * (ly / GameMode.levelLightYears).squareRoot()
+        case .astray, .forsaken, .eclipse, .comet:
+            m = (ly - mode.journeyStart) / GameMode.levelLightYears * length
+        case .blackout, .oneLife, .sprint:
+            m = 100 * ly.squareRoot()
+        }
+        if mode.isLevel, m <= 0 || m >= length { return nil }
+        if mode == .sprint, m >= Double(sprintDistance) { return nil }
+        return m
+    }
+
+    /// Shows the dotted lines of the next places that are ahead. The name in the corner follows when
+    /// the ship crosses the line (see `updatePlaces`).
+    private func updatePlaceMarkers() {
+        var slot = 0
+        if state == .playing {
+            // Start with the place just passed: its line stays until it is off screen, without the name
+            // (the name is sliding down to the corner).
+            var i = max(0, nextPlaceIndex - 1)
+            while i < journeyPlaces.count, slot < placeMarkers.count {
+                guard let m = meters(forLightYears: journeyPlaces[i].lightYears) else {
+                    if i < nextPlaceIndex { i += 1; continue }
+                    break
+                }
+                let x = ship.position.x + (CGFloat(m) - distance) * metersPerPoint
+                if x > size.width + 40 { break }   // the later places are further away still
+                if x > -20 {
+                    if placeMarkers[slot].placeIndex != i {
+                        placeMarkers[slot].placeIndex = i
+                        let text = spaced(journeyPlaces[i].name, size: 15, weight: .bold)
+                        placeMarkers[slot].label.attributedText = withoutTrailingKern(text)
+                    }
+                    placeMarkers[slot].label.isHidden = i < nextPlaceIndex
+                    let node = placeMarkers[slot].node
+                    node.position = CGPoint(x: x, y: size.height / 2)
+                    node.isHidden = false
+                    slot += 1
+                }
+                i += 1
+            }
+        }
+        for k in slot..<placeMarkers.count { placeMarkers[k].node.isHidden = true }
     }
 
     /// Places a marker at a distance (in meters) in the scrolling tunnel and hides it off screen.
@@ -1134,6 +1215,7 @@ final class GameScene: SKScene {
     }
 
     private func updateMarkers() {
+        updatePlaceMarkers()
         // In a level, a marker at or past the end of the level is hidden: the finish flag is there instead.
         let levelEnd = mode.isLevel ? Int(levelLength) : Int.max
         let bestMeters = activeBest
@@ -2065,7 +2147,7 @@ final class GameScene: SKScene {
         pauseTitle.position = CGPoint(x: 0, y: size.height * 0.15)
         resumeLabel.attributedText = spaced("RESUME", size: 14, weight: .bold)
         resumeButton.position = CGPoint(x: 0, y: -size.height * 0.08)
-        placeLabel.position = CGPoint(x: 0, y: -size.height / 2 + 28)
+        placeLabel.position = CGPoint(x: size.width / 2 - 24, y: -size.height / 2 + 28)   // bottom right
         layoutSettingsPanel()
         layoutShipsPanel()
         layoutScoresPanel()
@@ -2533,20 +2615,24 @@ final class GameScene: SKScene {
             text.addAttribute(.foregroundColor, value: gold, range: NSRange(location: 0, length: text.length))
         }
         placeLabel.removeAllActions()
-        placeLabel.attributedText = text
+        placeLabel.attributedText = withoutTrailingKern(text)
         // Blackout: above the dark layer (3.5) but fainter, so a rock stays visible through the letters.
         let highest = isBlackout ? placeAlphaBlackout : placeAlpha
         placeLabel.zPosition = isBlackout ? 3.6 : 2.5
         placeLabel.setScale(1)
         let width = placeLabel.frame.width
-        let room = size.width * 0.8
+        let room = size.width * 0.5
         if width > room { placeLabel.setScale(room / width) }
+        // The name stays in the corner until the next place replaces it (or the run ends).
+        // It starts where the name stands beside the dotted line (the middle of the screen) and slides to the
+        // corner, dimming on the way.
+        let home = CGPoint(x: size.width / 2 - 24, y: -size.height / 2 + 28)
+        placeLabel.position = CGPoint(x: ship.position.x + 14 + placeLabel.frame.width - size.width / 2, y: 0)
+        placeLabel.alpha = 1
         placeLabel.isHidden = false
-        placeLabel.run(.sequence([
-            .fadeAlpha(to: highest, duration: placeFadeIn),
-            .wait(forDuration: placeHold),
-            .fadeAlpha(to: 0, duration: placeFadeOut)
-        ]))
+        let slide = SKAction.move(to: home, duration: placeSlideTime)
+        slide.timingMode = .easeInEaseOut
+        placeLabel.run(.group([slide, .fadeAlpha(to: highest, duration: placeSlideTime)]))
     }
 
     /// A crash or a finish: the name goes away quickly.
@@ -2996,7 +3082,8 @@ final class GameScene: SKScene {
             baseSpeedValue = speed(at: runTime)
             // Sprint: the boost changes the real speed; baseSpeedValue stays without it.
             speedValue = baseSpeedValue * (mode == .sprint ? 1 + sprintBoostMax * boost + sprintStreakBoost * streakBoost : 1)
-            distance += speedValue * step / 20
+            // Outside sprint the LY counter runs at a constant rate, however fast the game gets.
+            distance += (mode == .sprint ? speedValue : startSpeed) * step / 20
             if mode == .sprint {
                 // Note the exact time at each split, backing up the part of this frame that went past it.
                 while splitTimes.count < sprintSplitMeters.count, distance >= CGFloat(sprintSplitMeters[splitTimes.count]) {
@@ -3599,14 +3686,6 @@ final class GameScene: SKScene {
 
         let warning = SKNode()
         warning.zPosition = 3.7   // above the dark layer, so it shows in Blackout and Eclipse too
-        let lanePath = CGMutablePath()
-        lanePath.move(to: CGPoint(x: 0, y: y))
-        lanePath.addLine(to: CGPoint(x: size.width, y: y))
-        let lane = SKShapeNode(path: lanePath.copy(dashingWithPhase: 0, lengths: [3, 9]))
-        lane.strokeColor = UIColor(white: 1, alpha: 0.3)
-        lane.lineWidth = 2
-        warning.addChild(lane)
-
         let indicator = SKNode()
         indicator.position = CGPoint(x: size.width - 40, y: y)
         let ring = SKShapeNode(circleOfRadius: 17)
@@ -3660,7 +3739,7 @@ final class GameScene: SKScene {
             }
         }
 
-        let speed = max(1300, size.width * 1.7)
+        let speed = max(1300, size.width * 1.7) * 1.2   // 20% faster than the first version
         let hitRadius: CGFloat = 12 + shipRadius * 0.8
         var index = 0
         while index < missiles.count {
@@ -3683,7 +3762,7 @@ final class GameScene: SKScene {
             missile.head.zRotation += 9 * dt
             spawnMissileTrail(at: missile.head.position)
 
-            // The missile moves up to ~25 points a frame, so test the whole stretch it covered.
+            // The missile moves up to ~30 points a frame, so test the whole stretch it covered.
             if abs(missile.y - ship.position.y) < hitRadius,
                ship.position.x > newX - hitRadius, ship.position.x < oldX + hitRadius {
                 clearMissiles()
