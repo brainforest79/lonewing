@@ -56,8 +56,6 @@ struct LandingView: View {
     let onPlay: (GameMode) -> Void
     /// Opens the game's settings screen (drawn by the scene).
     let onSettings: () -> Void
-    /// Opens the game modes screen (drawn by the scene).
-    let onModes: () -> Void
     /// Opens the high scores screen (drawn by the scene).
     let onScores: () -> Void
     /// Opens the about screen (drawn by the scene).
@@ -71,6 +69,7 @@ struct LandingView: View {
     @State private var results = LandingView.loadResults()
     /// How the last pick happened: 0 = a normal move, +1 / -1 = through the black hole past the last / first mode.
     @State private var wrapDirection = 0
+    @State private var showJourney = false
     #if DEBUG
     @State private var showDebug = false
     @State private var showResetConfirmation = false
@@ -83,8 +82,9 @@ struct LandingView: View {
             // Screens lower than 350 points (568 x 320): smaller title, less spacing.
             let compact = geo.size.height < 350
             ZStack {
-                // Dim the tunnel running behind so the text stays readable.
-                Color.black.opacity(0.55).ignoresSafeArea()
+                // Darker and slightly blurred tunnel running behind, so the route and text stand out.
+                Rectangle().fill(.ultraThinMaterial).environment(\.colorScheme, .dark).opacity(0.8).ignoresSafeArea()
+                Color.black.opacity(0.6).ignoresSafeArea()
 
                 VStack(spacing: compact ? 12 : 28) {
                     // The route: tap a stop, or swipe anywhere on the screen.
@@ -108,7 +108,7 @@ struct LandingView: View {
                 VStack {
                     HStack {
                         cornerButton(label: "Settings", action: onSettings) { SettingsIcon() }
-                        cornerButton(label: "Game modes", action: onModes) { ModesIcon() }
+                        cornerButton(label: "Journey", action: { showJourney = true }) { JourneyIcon() }
                         cornerButton(label: "High scores", action: onScores) { ScoresIcon() }
                         Spacer()
                         cornerButton(label: "About", action: onAbout) { AboutIcon() }
@@ -118,26 +118,33 @@ struct LandingView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
 
-                #if DEBUG
-                VStack {
-                    Spacer()
-                    HStack(alignment: .bottom) {
-                        cornerButton(label: "Debug menu", action: { showDebug.toggle() }) {
-                            Image(systemName: "ladybug.fill").font(.system(size: 22))
-                        }
-                        if showDebug { debugMenu }
-                        Spacer()
-                    }
+                if showJourney {
+                    JourneyView(onClose: { showJourney = false })
+                        .transition(.opacity)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 8)
+
+                #if DEBUG
+                if !showJourney {   // the debug menu stays out of the journey screen
+                    VStack {
+                        Spacer()
+                        HStack(alignment: .bottom) {
+                            cornerButton(label: "Debug menu", action: { showDebug.toggle() }) {
+                                Image(systemName: "ladybug.fill").font(.system(size: 22))
+                            }
+                            if showDebug { debugMenu }
+                            Spacer()
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+                }
                 #endif
             }
         }
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 30).onEnded { value in
             // Only clearly horizontal swipes count. Swipe right for the next mode (the ship flies right).
-            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+            guard !showJourney, abs(value.translation.width) > abs(value.translation.height) else { return }
             step(value.translation.width > 0 ? 1 : -1)
         })
         .onAppear {
@@ -624,21 +631,464 @@ private struct SettingsIcon: View {
     }
 }
 
-/// The game modes button icon: a square with a play triangle.
-private struct ModesIcon: View {
+/// The journey button icon: a square with a path from a start dot to a bigger dot (the center).
+private struct JourneyIcon: View {
     var body: some View {
         Canvas { context, size in
             let shading = GraphicsContext.Shading.foreground
             context.stroke(Path(CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)),
                            with: shading, lineWidth: 2)
-            var triangle = Path()
-            triangle.move(to: CGPoint(x: size.width * 0.38, y: size.height * 0.27))
-            triangle.addLine(to: CGPoint(x: size.width * 0.72, y: size.height * 0.5))
-            triangle.addLine(to: CGPoint(x: size.width * 0.38, y: size.height * 0.73))
-            triangle.closeSubpath()
-            context.fill(triangle, with: shading)
+            let start = CGPoint(x: size.width * 0.26, y: size.height * 0.72)
+            let end = CGPoint(x: size.width * 0.72, y: size.height * 0.3)
+            var path = Path()
+            path.move(to: start)
+            path.addCurve(to: end,
+                          control1: CGPoint(x: size.width * 0.3, y: size.height * 0.3),
+                          control2: CGPoint(x: size.width * 0.55, y: size.height * 0.75))
+            context.stroke(path, with: shading, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+            context.fill(Path(ellipseIn: CGRect(x: start.x - 3, y: start.y - 3, width: 6, height: 6)), with: shading)
+            context.fill(Path(ellipseIn: CGRect(x: end.x - 5, y: end.y - 5, width: 10, height: 10)), with: shading)
         }
-        .frame(width: 44, height: 44)   // same size as the settings icon
+        .frame(width: 44, height: 44)   // same size as the other icons
+    }
+}
+
+/// One stop on the journey. Stops without a picture or facts yet only show their name and distance.
+private struct JourneyStop {
+    let name: String
+    let lightYears: Double
+    /// Name of a PNG in Assets/Images.
+    var image: String? = nil
+    var summary: String? = nil
+    /// Label / value pairs shown under the summary.
+    var facts: [(String, String)] = []
+}
+
+/// The journey screen: the stars and objects on the way from home to the center of the Milky Way.
+/// The list is on the left; the selected stop shows its picture and information on the right.
+private struct JourneyView: View {
+    let onClose: () -> Void
+
+    private let neon = Color(red: 0.2, green: 0.9, blue: 1.0)
+    @State private var selected = 0
+
+    /// Nearest first, with the rough distance from home in light-years. More information comes later.
+    private let stops: [JourneyStop] = [
+        JourneyStop(
+            name: "PROXIMA CENTAURI", lightYears: 4.2, image: "proximaCentauri",
+            summary: "The closest star to the Sun. A small, dim red dwarf that is far too faint to see "
+                + "without a telescope. It circles the pair Alpha Centauri A and B, and it throws out "
+                + "sudden flares that can make it many times brighter for a few minutes.",
+            facts: [("DISTANCE", "4.24 LY"), ("TYPE", "RED DWARF (M5.5)"), ("MASS", "0.12 SUNS"),
+                    ("WIDTH", "0.15 SUNS"), ("SURFACE", "ABOUT 3,000 K"), ("LIGHT", "0.2% OF THE SUN"),
+                    ("AGE", "ABOUT 4.9 BILLION YEARS"), ("PLANETS", "PROXIMA B, D (AND C?)")]),
+        JourneyStop(
+            name: "SIRIUS", lightYears: 8.6, image: "sirius",
+            summary: "The brightest star in the night sky. It is really two stars: a hot blue-white "
+                + "star and a faint, very dense white dwarf that circles it every 50 years.",
+            facts: [("DISTANCE", "8.6 LY"), ("TYPE", "BLUE-WHITE STAR (A1)"), ("MASS", "2.1 SUNS"),
+                    ("WIDTH", "1.7 SUNS"), ("SURFACE", "ABOUT 9,900 K"), ("LIGHT", "25 SUNS"),
+                    ("AGE", "ABOUT 250 MILLION YEARS"), ("COMPANION", "SIRIUS B, A WHITE DWARF")]),
+        JourneyStop(
+            name: "VEGA", lightYears: 25, image: "vega",
+            summary: "One of the brightest stars in the northern sky, and a long-time reference for "
+                + "measuring star brightness. It spins so fast that it bulges at its equator, and a "
+                + "disk of dust circles it.",
+            facts: [("DISTANCE", "25 LY"), ("TYPE", "BLUE-WHITE STAR (A0)"), ("MASS", "2.1 SUNS"),
+                    ("WIDTH", "2.4 SUNS"), ("SURFACE", "ABOUT 9,600 K"), ("LIGHT", "40 SUNS"),
+                    ("AGE", "ABOUT 450 MILLION YEARS"), ("SPIN", "ONE TURN IN 16 HOURS")]),
+        JourneyStop(
+            name: "ARCTURUS", lightYears: 37, image: "arcturus",
+            summary: "The brightest star in the northern sky. An aging orange giant that has used up "
+                + "the hydrogen in its core and swelled to many times its old size.",
+            facts: [("DISTANCE", "37 LY"), ("TYPE", "ORANGE GIANT (K1.5)"), ("MASS", "1.1 SUNS"),
+                    ("WIDTH", "25 SUNS"), ("SURFACE", "ABOUT 4,300 K"), ("LIGHT", "170 SUNS"),
+                    ("AGE", "ABOUT 7 BILLION YEARS"), ("MOTION", "FAST, OUT OF THE GALAXY'S DISK")]),
+        JourneyStop(
+            name: "CAPELLA", lightYears: 43, image: "capella",
+            summary: "Looks like one bright star, but is two pairs of stars. The brighter pair are "
+                + "two yellow giants that circle each other every 104 days. A distant pair of faint "
+                + "red dwarfs orbits them.",
+            facts: [("DISTANCE", "43 LY"), ("TYPE", "TWO YELLOW GIANTS (G)"), ("MASS", "2.6 + 2.5 SUNS"),
+                    ("WIDTH", "12 + 9 SUNS"), ("SURFACE", "ABOUT 5,700 K"), ("LIGHT", "80 + 70 SUNS"),
+                    ("AGE", "ABOUT 600 MILLION YEARS"), ("STARS", "FOUR")]),
+        JourneyStop(
+            name: "ALDEBARAN", lightYears: 65, image: "aldebaran",
+            summary: "The glowing red-orange eye of the bull in the constellation Taurus. An aging "
+                + "giant that seems to sit among the Hyades star cluster but is really much closer to us.",
+            facts: [("DISTANCE", "65 LY"), ("TYPE", "ORANGE GIANT (K5)"), ("MASS", "1.2 SUNS"),
+                    ("WIDTH", "44 SUNS"), ("SURFACE", "ABOUT 3,900 K"), ("LIGHT", "440 SUNS"),
+                    ("AGE", "ABOUT 6.4 BILLION YEARS"), ("PLANETS", "A GIANT PLANET WAS CLAIMED")]),
+        JourneyStop(
+            name: "REGULUS", lightYears: 79, image: "regulus",
+            summary: "The heart of the lion in the constellation Leo, and a system of four stars. "
+                + "The main star spins so fast that it is flattened, and a day on it lasts under "
+                + "16 hours.",
+            facts: [("DISTANCE", "79 LY"), ("TYPE", "BLUE-WHITE STAR (B8)"), ("MASS", "3.8 SUNS"),
+                    ("WIDTH", "3.1 SUNS"), ("SURFACE", "ABOUT 12,500 K"), ("LIGHT", "290 SUNS"),
+                    ("AGE", "ABOUT 1 BILLION YEARS"), ("STARS", "FOUR")]),
+        JourneyStop(
+            name: "SPICA", lightYears: 250, image: "spica",
+            summary: "The brightest star in Virgo. Two hot, blue stars so close to each other that "
+                + "they are pulled into egg shapes and circle each other every four days.",
+            facts: [("DISTANCE", "250 LY"), ("TYPE", "TWO BLUE STARS (B)"), ("MASS", "11 + 7 SUNS"),
+                    ("WIDTH", "7 + 4 SUNS"), ("SURFACE", "ABOUT 25,000 K"), ("LIGHT", "12,000 SUNS"),
+                    ("AGE", "ABOUT 12 MILLION YEARS"), ("FUTURE", "WILL END AS A SUPERNOVA")]),
+        JourneyStop(
+            name: "PLEIADES", lightYears: 444, image: "pleiades",
+            summary: "The Seven Sisters: a young, bright cluster of hundreds of stars, wrapped in a "
+                + "faint blue haze of dust that reflects their light. Six or seven stars can be seen "
+                + "with the naked eye.",
+            facts: [("DISTANCE", "444 LY"), ("TYPE", "OPEN STAR CLUSTER"), ("STARS", "OVER 1,000"),
+                    ("WIDTH", "ABOUT 43 LY"), ("AGE", "ABOUT 100 MILLION YEARS"),
+                    ("COLOR", "HOT, BLUE STARS"), ("NAME", "M45 IN TAURUS"),
+                    ("FUTURE", "DRIFTS APART IN ABOUT 250 MILLION YEARS")]),
+        JourneyStop(
+            name: "ANTARES", lightYears: 550, image: "antares",
+            summary: "The red heart of the scorpion. A red supergiant so big that, in the place of "
+                + "the Sun, it would swallow Mars. It is close to the end of its life and will "
+                + "explode as a supernova.",
+            facts: [("DISTANCE", "550 LY"), ("TYPE", "RED SUPERGIANT (M1)"), ("MASS", "12 SUNS"),
+                    ("WIDTH", "700 SUNS"), ("SURFACE", "ABOUT 3,500 K"), ("LIGHT", "ABOUT 75,000 SUNS"),
+                    ("AGE", "ABOUT 12 MILLION YEARS"), ("COMPANION", "ANTARES B, A BLUE STAR")]),
+        JourneyStop(
+            name: "ORION NEBULA", lightYears: 1_344, image: "orionNebula",
+            summary: "A huge cloud of glowing gas where new stars are being born, bright enough to see "
+                + "as a fuzzy star below Orion's belt. At its heart are the hot young stars of the "
+                + "Trapezium.",
+            facts: [("DISTANCE", "1,344 LY"), ("TYPE", "STAR-FORMING NEBULA"), ("WIDTH", "ABOUT 24 LY"),
+                    ("MASS", "2,000 SUNS OF GAS"), ("AGE", "ABOUT 3 MILLION YEARS"),
+                    ("NAME", "M42"), ("NEW STARS", "OVER 700 IN FORMATION")]),
+        JourneyStop(
+            name: "EAGLE NEBULA", lightYears: 7_000, image: "eagleNebula",
+            summary: "A young star cluster inside a glowing cloud of gas. It holds the Pillars of "
+                + "Creation, towering columns of gas and dust where new stars are forming.",
+            facts: [("DISTANCE", "ABOUT 7,000 LY"), ("TYPE", "STAR-FORMING NEBULA"), ("WIDTH", "ABOUT 70 LY"),
+                    ("PILLARS", "4 TO 5 LY TALL"), ("AGE", "ABOUT 5 MILLION YEARS"),
+                    ("NAME", "M16 IN SERPENS"), ("NOTE", "THE PILLARS MAY ALREADY BE GONE")]),
+        JourneyStop(
+            name: "CARINA NEBULA", lightYears: 8_500, image: "carinaNebula",
+            summary: "One of the largest and brightest nebulae in the sky, much bigger than the Orion "
+                + "Nebula. It holds some of the most massive stars known, among them Eta Carinae, "
+                + "which is close to exploding.",
+            facts: [("DISTANCE", "ABOUT 8,500 LY"), ("TYPE", "STAR-FORMING NEBULA"), ("WIDTH", "ABOUT 300 LY"),
+                    ("AGE", "ABOUT 3 MILLION YEARS"), ("NAME", "NGC 3372"),
+                    ("STAR", "ETA CARINAE, 100 SUNS HEAVY")]),
+        JourneyStop(
+            name: "OMEGA CENTAURI", lightYears: 17_000, image: "omegaCentauri",
+            summary: "The biggest and brightest globular cluster of the Milky Way. Millions of very old "
+                + "stars packed into a ball. It may be the leftover core of a small galaxy that "
+                + "was swallowed long ago.",
+            facts: [("DISTANCE", "ABOUT 17,000 LY"), ("TYPE", "GLOBULAR CLUSTER"), ("STARS", "ABOUT 10 MILLION"),
+                    ("WIDTH", "ABOUT 150 LY"), ("AGE", "ABOUT 12 BILLION YEARS"),
+                    ("NAME", "NGC 5139"), ("NOTE", "MAY HIDE A BLACK HOLE")]),
+        JourneyStop(
+            name: "MILKY WAY CENTER", lightYears: 26_000, image: "milkyWayCenter",
+            summary: "The end of the journey. The heart of our galaxy is crowded with stars, gas and "
+                + "dust. At its very center sits Sagittarius A*, a black hole millions of times "
+                + "heavier than the Sun, orbited by stars that race around it.",
+            facts: [("DISTANCE", "ABOUT 26,000 LY"), ("TYPE", "GALACTIC CENTER"),
+                    ("BLACK HOLE", "SAGITTARIUS A*"), ("MASS", "4 MILLION SUNS"),
+                    ("WIDTH", "BLACK HOLE: ABOUT 24 MILLION KM"), ("STARS", "BILLIONS IN THE BULGE"),
+                    ("NOTE", "HIDDEN BEHIND DUST IN VISIBLE LIGHT")])
+    ]
+
+    private func picture(_ name: String) -> UIImage? {
+        Bundle.main.path(forResource: name, ofType: "png").flatMap { UIImage(contentsOfFile: $0) }
+    }
+
+    /// The list is collapsed by default: only a narrow rail with the close and list buttons is left.
+    /// The list is closed by default; the button at the top right opens it.
+    @State private var listOpen = false
+    /// Progress per level, read when the screen opens (never while playing).
+    @State private var progress = JourneyView.loadProgress()
+    private let listWidth: CGFloat = 240
+
+    /// Top safe area, so the text can line up with the buttons (they respect it, the picture does not).
+    @State private var topInset: CGFloat = 0
+    @State private var leadingInset: CGFloat = 0
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()   // fully opaque: nothing shows through from behind
+            GeometryReader { geo in
+                Color.clear.onAppear {
+                    topInset = geo.safeAreaInsets.top
+                    leadingInset = geo.safeAreaInsets.leading
+                }
+            }
+
+            // The picture and the text use the whole screen; the buttons lie on top of them.
+            detail(of: stops[selected])
+                .ignoresSafeArea()
+                // Swipe left for the next star, right for the previous one.
+                .gesture(DragGesture(minimumDistance: 30).onEnded { value in
+                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                    step(value.translation.width < 0 ? 1 : -1)
+                })
+
+            if listOpen {
+                // Same look as the text on the left: dark at the screen edge, fading into the picture.
+                HStack {
+                    Spacer()
+                    VStack(alignment: .leading, spacing: 8) {
+                        // The header is level with the buttons; the list button is to its right.
+                        Text("THE JOURNEY")
+                            .font(.system(size: 14, weight: .bold, design: .monospaced))
+                            .tracking(4)
+                            .foregroundStyle(.white)
+                            .frame(height: 44, alignment: .center)
+                        list
+                    }
+                        .padding(.top, topInset + 12)
+                        .padding(.leading, 40)
+                        .padding(.trailing, 20)
+                        .frame(width: listWidth + 60)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .background(
+                            LinearGradient(stops: [.init(color: .clear, location: 0),
+                                                   .init(color: .black.opacity(0.6), location: 0.3),
+                                                   .init(color: .black, location: 1)],
+                                           startPoint: .leading, endPoint: .trailing)
+                                .ignoresSafeArea()
+                        )
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                .ignoresSafeArea(edges: .trailing)
+            }
+
+            // Close at the top left, the list button at the top right.
+            HStack(alignment: .top) {
+                menuButton("xmark", label: "Close", action: onClose)
+                Spacer()
+                menuButton(listOpen ? "chevron.right" : "list.bullet",
+                           label: listOpen ? "Hide list" : "Show list") {
+                    withAnimation(.easeInOut(duration: 0.25)) { listOpen.toggle() }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+        }
+        // Take every touch on this screen, so none reaches the game scene behind it.
+        .contentShape(Rectangle())
+        .onTapGesture {}
+    }
+
+    private func step(_ direction: Int) {
+        let next = selected + direction
+        guard stops.indices.contains(next) else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { selected = next }
+    }
+
+    /// A dimmed square button over the picture.
+    private func menuButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(width: 44, height: 44)
+                .overlay(Rectangle().stroke(.white.opacity(0.35), lineWidth: 1.5))
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
+    }
+
+    // MARK: - List with levels
+
+    /// One row of the list: a level header or a star / galaxy (index in `stops`).
+    private enum Row {
+        case header(GameMode)
+        case star(Int)
+    }
+
+    /// The level a stop belongs to (index in `GameMode.levels`): each level is a fifth of the journey.
+    /// The end of the journey belongs to the last level.
+    private func levelIndex(of stop: JourneyStop) -> Int {
+        min(GameMode.levels.count - 1, Int(stop.lightYears / GameMode.levelLightYears))
+    }
+
+    /// Level headers, each followed by the stops of that level.
+    private var rows: [Row] {
+        var rows: [Row] = []
+        for (levelNumber, level) in GameMode.levels.enumerated() {
+            rows.append(.header(level))
+            for (index, stop) in stops.enumerated() where levelIndex(of: stop) == levelNumber {
+                rows.append(.star(index))
+            }
+        }
+        return rows
+    }
+
+    /// How far the player has come in each level in one continuous run from the start of the level
+    /// (the best result of the level), and whether the level was completed.
+    private static func loadProgress() -> [(lightYears: Double, completed: Bool)] {
+        GameMode.levels.map { level in
+            let meters = level.bestKey.map { UserDefaults.standard.integer(forKey: $0) } ?? 0
+            return (meters > 0 ? lightYears(Double(meters), level) : 0, CGFloat(meters) >= GameScene.levelLength)
+        }
+    }
+
+    /// Whether the way from star `a` to the later star `b` has been flown: the run must have reached `b`
+    /// from the start of its level, and every level before it (back to the level of `a`) must be completed.
+    private func isFlown(from a: Int, to b: Int) -> Bool {
+        let first = levelIndex(of: stops[a]), last = levelIndex(of: stops[b])
+        guard progress[last].lightYears >= stops[b].lightYears else { return false }
+        return (first..<last).allSatisfy { progress[$0].completed }
+    }
+
+    /// The line to draw through row `k` between the stars before and after it, or `nil` for none.
+    /// - Returns: for a star, `(above, below)` styles; for a header, the same style twice.
+    private func connectors(at k: Int, in rows: [Row]) -> (above: Bool?, below: Bool?) {
+        func star(_ row: Row) -> Int? { if case .star(let i) = row { return i } else { return nil } }
+        let before = rows[..<k].reversed().lazy.compactMap(star).first
+        let after = rows[(k + 1)...].lazy.compactMap(star).first
+        switch rows[k] {
+        case .header:
+            guard let before, let after else { return (nil, nil) }
+            let flown = isFlown(from: before, to: after)
+            return (flown, flown)
+        case .star(let index):
+            return (before.map { isFlown(from: $0, to: index) }, after.map { isFlown(from: index, to: $0) })
+        }
+    }
+
+    /// The thin line in the column of the dots: solid where the way has been flown, dashed where not.
+    private func lineColumn(above: Bool?, below: Bool?, dotGap: CGFloat) -> some View {
+        Canvas { context, size in
+            let x = size.width / 2
+            func draw(_ flown: Bool, from y0: CGFloat, to y1: CGFloat) {
+                var path = Path()
+                path.move(to: CGPoint(x: x, y: y0))
+                path.addLine(to: CGPoint(x: x, y: y1))
+                context.stroke(path, with: .color(.white.opacity(flown ? 0.75 : 0.3)),
+                               style: StrokeStyle(lineWidth: 1, dash: flown ? [] : [3, 3]))
+            }
+            if let above { draw(above, from: 0, to: size.height / 2 - dotGap) }
+            if let below { draw(below, from: size.height / 2 + dotGap, to: size.height) }
+        }
+        .frame(width: 9)
+    }
+
+    private var list: some View {
+        let rows = rows
+        return ScrollView {
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { k, row in
+                    let lines = connectors(at: k, in: rows)
+                    switch row {
+                    case .header(let level):
+                        HStack(spacing: 10) {
+                            // Headers have no dot: the line just passes behind them.
+                            lineColumn(above: lines.above, below: lines.below, dotGap: 0)
+                            Text(level.title)
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .tracking(3)
+                                .foregroundStyle(.white.opacity(0.55))
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 40, alignment: .bottom)
+                    case .star(let index):
+                        let stop = stops[index]
+                        let isLast = index == stops.count - 1
+                        Button { withAnimation(.easeInOut(duration: 0.25)) { selected = index } } label: {
+                            HStack(spacing: 10) {
+                                lineColumn(above: lines.above, below: lines.below, dotGap: 5.5)
+                                    .overlay(
+                                        Circle()
+                                            .stroke(isLast ? neon : .white.opacity(0.8), lineWidth: 1.5)
+                                            .background(Circle().fill(index == selected ? neon : .clear))
+                                            .frame(width: 9, height: 9)
+                                    )
+                                Text(stop.name)
+                                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                    .tracking(2)
+                                    .foregroundStyle(index == selected || isLast ? neon : .white)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                Spacer(minLength: 6)
+                                Text("\(stop.lightYears.formatted(.number.precision(.fractionLength(0...1)))) LY")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.7))
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 34)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The text about the star, on the left; the picture fills the screen, and the text sits on a
+    /// dark gradient that fades into the picture towards the right.
+    private func detail(of stop: JourneyStop) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                if let name = stop.image, let image = picture(name) {
+                    // The full width of the screen, centered both ways, so the star sits in the
+                    // middle of the screen. It does not scroll; what is taller than the screen is cut off.
+                    // Fills the whole screen edge to edge, keeping its proportions; the centered
+                    // star stays in the middle and the extra height is cut off.
+                    Color.clear
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .overlay(Image(uiImage: image).resizable().scaledToFill())
+                        .overlay(
+                            LinearGradient(stops: [.init(color: .black, location: 0),
+                                                   .init(color: .black.opacity(0.6), location: 0.2),
+                                                   .init(color: .clear, location: 0.5)],
+                                           startPoint: .leading, endPoint: .trailing)
+                        )
+                        .clipped()
+                }
+                // The text is a narrow column on the left, below the X button; it scrolls if it is long.
+                ScrollView {
+                    info(of: stop)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, leadingInset + 20)   // same left edge as the X button
+                        .padding(.top, topInset + 12 + 44 + 18)   // below the X button
+                        .padding(.bottom, 24)
+                }
+                .frame(width: geo.size.width * 0.36 + leadingInset + 20)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+        .id(stop.name)
+    }
+
+    private func info(of stop: JourneyStop) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(stop.name)
+                .font(.system(size: 18, weight: .bold, design: .monospaced))
+                .tracking(3)
+                .foregroundStyle(neon)
+            if let summary = stop.summary {
+                Text(summary)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("MORE INFORMATION COMING SOON")
+                    .font(.system(size: 10, design: .monospaced))
+                    .tracking(1)
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+            ForEach(Array(stop.facts.enumerated()), id: \.offset) { _, fact in
+                HStack(alignment: .firstTextBaseline) {
+                    Text(fact.0)
+                        .font(.system(size: 10, design: .monospaced))
+                        .tracking(1)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 84, alignment: .leading)
+                    Text(fact.1)
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                }
+            }
+        }
     }
 }
 
@@ -674,10 +1124,10 @@ private struct AboutIcon: View {
 }
 
 #Preview {
-    LandingView(onPlay: { _ in }, onSettings: {}, onModes: {}, onScores: {}, onAbout: {})
+    LandingView(onPlay: { _ in }, onSettings: {}, onScores: {}, onAbout: {})
 }
 
 /// The smallest supported screen (landscape): everything must fit and stay clear of the corner icons.
 #Preview("568 x 320", traits: .fixedLayout(width: 568, height: 320)) {
-    LandingView(onPlay: { _ in }, onSettings: {}, onModes: {}, onScores: {}, onAbout: {})
+    LandingView(onPlay: { _ in }, onSettings: {}, onScores: {}, onAbout: {})
 }

@@ -179,6 +179,12 @@ final class MusicPlayer: NSObject {
         player.setVolume(volume, fadeDuration: duration)
     }
 
+    /// Pauses the music and the thrusters (the game's pause screen).
+    func pauseAll() { pause() }
+
+    /// Continues the music and the thrusters after the pause screen.
+    func resumeAll() { resume() }
+
     @objc private func resume() {
         if thrustersWanted { startThrusters() }
         guard Setting.music.isOn, let player = players[current], !player.isPlaying else { return }

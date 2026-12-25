@@ -278,6 +278,15 @@ final class GameScene: SKScene {
     private var state: State = .ready
     private var canRestart = false
 
+    // Pause: a button in the top left while playing, and a screen with a RESUME button.
+    private var isGamePaused = false
+    private let pauseButton = SKShapeNode()
+    private let pausePanel = SKNode()
+    private let pauseDim = SKSpriteNode(color: .black, size: .zero)
+    private let pauseTitle = SKLabelNode()
+    private let resumeButton = SKShapeNode()
+    private let resumeLabel = SKLabelNode()
+
     /// One point of the terrain: how high the ground reaches up from the bottom edge,
     /// and how far the ceiling hangs down from the top edge.
     private struct Segment {
@@ -396,7 +405,7 @@ final class GameScene: SKScene {
     private var nearMissCooldown: CGFloat = 0
     private var isSetUp = false
     /// The text of the CONTINUE button on the result screen (NEXT: ASTRAY after a completed level).
-    private var continueTitle = "CONTINUE"
+    private var continueTitle = "PLAY AGAIN"
     private var hasLeftLanding = false
 
     // Game over screen (drawn on the camera)
@@ -577,20 +586,6 @@ final class GameScene: SKScene {
     private let aboutBody = SKLabelNode()
     private let aboutCloseBox = SKShapeNode()
     private var isAboutOpen = false
-
-    // Game modes screen (opened from the landing screen)
-    private enum ModeKind: CaseIterable {
-        // In the order they appear on the screen.
-        case ghost, blackout, oneLife, sprint
-    }
-    /// Set by the landing screen so it can come back when the modes screen closes.
-    var onModesClosed: (() -> Void)?
-    private let modesPanel = SKNode()
-    private let modesBackground = SKSpriteNode(color: .black, size: .zero)
-    private let modesTitle = SKLabelNode()
-    private let modesCloseBox = SKShapeNode()
-    private var modeCells: [(kind: ModeKind, node: SKNode, label: SKLabelNode, caption: SKLabelNode)] = []
-    private var isModesOpen = false
 
     // High scores screen (opened from the landing screen)
     /// Set by the landing screen so it can come back when the high scores screen closes.
@@ -849,9 +844,9 @@ final class GameScene: SKScene {
         addChild(eclipseGlow)
 
         buildShieldHUD()
+        buildPauseUI()
         buildSettingsPanel()
         buildShipsPanel()
-        buildModesPanel()
         buildScoresPanel()
         buildAboutPanel()
         buildGameOverPanel()
@@ -1431,158 +1426,9 @@ final class GameScene: SKScene {
         onAboutClosed?()
     }
 
-    // MARK: - Game modes screen
-
-    private func buildModesPanel() {
-        modesPanel.zPosition = 200
-        modesPanel.isHidden = true
-        cam.addChild(modesPanel)
-
-        modesPanel.addChild(modesBackground)
-        modesTitle.verticalAlignmentMode = .center
-        modesPanel.addChild(modesTitle)
-
-        modesCloseBox.strokeColor = .white
-        modesCloseBox.fillColor = .clear
-        modesCloseBox.lineWidth = 2
-        let x = CGMutablePath()
-        x.move(to: CGPoint(x: -11, y: -11)); x.addLine(to: CGPoint(x: 11, y: 11))
-        x.move(to: CGPoint(x: -11, y: 11)); x.addLine(to: CGPoint(x: 11, y: -11))
-        let cross = SKShapeNode(path: x)
-        cross.strokeColor = .white
-        cross.lineWidth = 1.5
-        modesCloseBox.addChild(cross)
-        modesPanel.addChild(modesCloseBox)
-
-        for kind in ModeKind.allCases {
-            let node = SKNode()
-            let frame = SKShapeNode(rectOf: CGSize(width: 240, height: 56), cornerRadius: 28)
-            frame.strokeColor = UIColor(red: 0.2, green: 0.9, blue: 1, alpha: 1)
-            frame.fillColor = .clear
-            frame.lineWidth = 2
-            let label = SKLabelNode()
-            label.verticalAlignmentMode = .center
-            node.addChild(frame)
-            node.addChild(label)
-            // A short note about the mode, e.g. the warning that the light in Blackout flashes.
-            // The text is set in layoutModesPanel (empty = no note).
-            let caption = SKLabelNode()
-            caption.alpha = 0.6
-            caption.verticalAlignmentMode = .top
-            caption.position = CGPoint(x: 0, y: -36)
-            node.addChild(caption)
-            modesPanel.addChild(node)
-            modeCells.append((kind, node, label, caption))
-        }
-    }
-
-    /// RACE GHOST is only available when a ghost has been recorded.
-    private func isModeAvailable(_ kind: ModeKind) -> Bool {
-        switch kind {
-        case .ghost: ghost != nil
-        case .blackout, .oneLife, .sprint: true
-        }
-    }
-
-    private func title(of kind: ModeKind) -> String {
-        switch kind {
-        case .ghost: "RACE GHOST  \(lightYearsText(lightYears(Double(ghost?.distance ?? 0), .adrift))) LY"
-        case .blackout: "BLACKOUT"
-        case .oneLife: "ONE LIFE"
-        case .sprint: "SPRINT"
-        }
-    }
-
-    /// Small text under the button, if the mode needs a note.
-    private func caption(of kind: ModeKind) -> String? {
-        switch kind {
-        case .ghost: nil
-        case .blackout: "PULSING LIGHT"
-        case .oneLife: "NO SHIELD"
-        case .sprint:
-            sprintBestTime > 0
-                ? "\(GameMode.sprint.line)   BEST \(GameScene.formatTime(sprintBestTime)) S"
-                : GameMode.sprint.line
-        }
-    }
-
     /// Hundredths of a second as "47.82".
     private static func formatTime(_ hundredths: Int) -> String {
         GameMode.formatTime(hundredths)
-    }
-
-    private func layoutModesPanel() {
-        modesBackground.size = CGSize(width: size.width + 80, height: size.height + 80)
-        modesTitle.attributedText = spaced("GAME MODES", size: min(size.height * 0.1, 40), weight: .light)
-        modesTitle.position = CGPoint(x: 0, y: size.height * 0.3)
-
-        let inset = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
-        modesCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
-        modesCloseBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
-
-        // Buttons in rows of two. A last row with one button is centered.
-        let visible = modeCells.filter { isModeAvailable($0.kind) }
-        for cell in modeCells { cell.node.isHidden = !isModeAvailable(cell.kind) }
-        let spacing = min(260, size.width * 0.42)
-        let rowSpacing: CGFloat = 84
-        let rowCount = (visible.count + 1) / 2
-        // One row keeps its old place; several rows are centered together.
-        let centerY = rowCount > 1 ? -size.height * 0.03 : -size.height * 0.02
-        for (i, cell) in visible.enumerated() {
-            let row = i / 2
-            let inRow = min(2, visible.count - row * 2)
-            cell.label.attributedText = spaced(title(of: cell.kind), size: 13, weight: .bold)
-            // A long title (RACE GHOST with a big distance) shrinks to fit inside the button (240 wide).
-            cell.label.setScale(1)
-            let titleWidth = cell.label.frame.width
-            if titleWidth > 212 { cell.label.setScale(212 / titleWidth) }
-            if let text = caption(of: cell.kind) {
-                cell.caption.attributedText = spaced(text, size: 9, weight: .regular)
-            } else {
-                cell.caption.attributedText = nil
-            }
-            cell.node.position = CGPoint(x: (CGFloat(i % 2) - CGFloat(inRow - 1) / 2) * spacing,
-                                         y: centerY + (CGFloat(rowCount - 1) / 2 - CGFloat(row)) * rowSpacing)
-            cell.node.setScale(min(1, (spacing - 12) / 240))
-        }
-    }
-
-    /// Called from the landing screen's game modes icon.
-    func openModes() {
-        isModesOpen = true
-        layoutModesPanel()
-        modesPanel.isHidden = false
-    }
-
-    private func closeModes() {
-        isModesOpen = false
-        modesPanel.isHidden = true
-        onModesClosed?()
-    }
-
-    private func handleModesTap(at point: CGPoint) {
-        if modesCloseBox.frame.insetBy(dx: -16, dy: -16).contains(point) {
-            closeModes()
-            return
-        }
-        for cell in modeCells where isModeAvailable(cell.kind) {
-            let s = cell.node.xScale
-            let area = CGRect(x: cell.node.position.x - 120 * s, y: cell.node.position.y - 28 * s,
-                              width: 240 * s, height: 56 * s)
-            if area.insetBy(dx: -8, dy: -8).contains(point) {
-                // The landing screen is already hidden while this screen is open, so just start.
-                isModesOpen = false
-                modesPanel.isHidden = true
-                applyTrailSetting()
-                switch cell.kind {
-                case .ghost: leaveLanding(ghostRace: true)
-                case .blackout: leaveLanding(mode: .blackout)
-                case .oneLife: leaveLanding(mode: .oneLife)
-                case .sprint: leaveLanding(mode: .sprint)
-                }
-                return
-            }
-        }
     }
 
     // MARK: - High scores screen
@@ -2169,17 +2015,24 @@ final class GameScene: SKScene {
         }
         let margin = max(24, (view?.safeAreaInsets.left ?? 0) + 8)
         let rightMargin = max(24, (view?.safeAreaInsets.right ?? 0) + 8)
-        scoreLabel.position = CGPoint(x: size.width / 2 - rightMargin, y: size.height / 2 - 40)
-        bestLabel.position = CGPoint(x: size.width / 2 - rightMargin, y: size.height / 2 - 60)
-        streakLabel.position = CGPoint(x: size.width / 2 - rightMargin, y: size.height / 2 - 82)
+        // The pause button is in the top right corner; the distance texts sit to the left of it.
+        let textRight = size.width / 2 - rightMargin - 34 - 14
+        scoreLabel.position = CGPoint(x: textRight, y: size.height / 2 - 40)
+        bestLabel.position = CGPoint(x: textRight, y: size.height / 2 - 60)
+        streakLabel.position = CGPoint(x: textRight, y: size.height / 2 - 82)
         streakBig.fontSize = min(size.height * 0.26, 110)
         streakBig.position = CGPoint(x: 0, y: size.height * 0.27)   // high up, not in front of the ship
         shieldHUD.position = CGPoint(x: -size.width / 2 + margin + 34, y: size.height / 2 - 34)
+        pauseButton.position = CGPoint(x: size.width / 2 - rightMargin - 17, y: size.height / 2 - 34)
+        pauseDim.size = CGSize(width: size.width + 80, height: size.height + 80)
+        pauseTitle.attributedText = spaced("PAUSED", size: min(size.height * 0.1, 40), weight: .light)
+        pauseTitle.position = CGPoint(x: 0, y: size.height * 0.15)
+        resumeLabel.attributedText = spaced("RESUME", size: 14, weight: .bold)
+        resumeButton.position = CGPoint(x: 0, y: -size.height * 0.08)
         placeLabel.position = CGPoint(x: 0, y: -size.height / 2 + 28)
         layoutSettingsPanel()
         layoutShipsPanel()
         layoutScoresPanel()
-        layoutModesPanel()
         layoutAboutPanel()
         layoutGameOverPanel()
         layoutMarkerLines()
@@ -2195,6 +2048,7 @@ final class GameScene: SKScene {
 
     private func resetGame() {
         state = .ready
+        removeAction(forKey: "showResult")   // a pending result screen must not show after a reset
         updateEclipseVisibility()
         canRestart = false
         // A run that is cut short leaves no ghost behind.
@@ -2553,11 +2407,13 @@ final class GameScene: SKScene {
         run(SKAction.sequence([
             SKAction.wait(forDuration: 0.7),
             SKAction.run { [weak self] in
-                guard let self else { return }
+                // The game may have been reset meanwhile (e.g. size change, back to the lobby):
+                // then the result screen must not appear on top of the landing screen.
+                guard let self, self.state == .crashed else { return }
                 self.showGameOver(score: score, previousBest: previousBest, isNewBest: isNewBest)
                 self.canRestart = true
             }
-        ]))
+        ]), withKey: "showResult")
     }
 
     /// Sprint: the ship reached the finish line. The time is worked out from `runTime`, backing up the
@@ -2794,7 +2650,7 @@ final class GameScene: SKScene {
         goScore.attributedText = styled([("\(GameScene.formatTime(time)) ", .white), ("S", accent)],
                                         size: min(size.height * 0.22, 90), weight: .light)
         goUnit.isHidden = true
-        continueTitle = "CONTINUE"
+        continueTitle = "PLAY AGAIN"
         if isNewBest {
             goSub.attributedText = styled([("new best time!", accent)], size: 16, weight: .regular)
         } else {
@@ -2853,7 +2709,7 @@ final class GameScene: SKScene {
         let accent = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
         let bigSize = min(size.height * 0.22, 90)
         let ly = lightYears(Double(score), mode)
-        continueTitle = "CONTINUE"
+        continueTitle = "PLAY AGAIN"
         if mode == .sprint {
             // No time without a finish: show how far the finish line was.
             goScore.attributedText = styled([("\(lightYearsText(ly)) ", .white), ("LY", accent)],
@@ -2896,7 +2752,7 @@ final class GameScene: SKScene {
         }
         parts += [(lightYearsText(ly) + " ", .white), ("LY", accent), (" from home", .white)]
         goSub.attributedText = styled(parts, size: 16, weight: .regular)
-        continueTitle = completed.nextLevel.map { "NEXT: \($0.title)" } ?? "CONTINUE"
+        continueTitle = completed.nextLevel.map { "NEXT: \($0.title)" } ?? "PLAY AGAIN"
         presentGameOverPanel()
     }
 
@@ -2910,20 +2766,80 @@ final class GameScene: SKScene {
         onReturnToLobby?()
     }
 
+    // MARK: - Pause
+
+    private func buildPauseUI() {
+        // The button: a square with two bars, only visible while playing.
+        pauseButton.path = CGPath(rect: CGRect(x: -17, y: -17, width: 34, height: 34), transform: nil)
+        pauseButton.strokeColor = UIColor(white: 1, alpha: 0.7)
+        pauseButton.fillColor = .clear
+        pauseButton.lineWidth = 2
+        pauseButton.zPosition = 100
+        pauseButton.isHidden = true
+        for x in [-5.0, 5.0] {
+            let bar = SKShapeNode(rect: CGRect(x: x - 2, y: -8, width: 4, height: 16))
+            bar.fillColor = UIColor(white: 1, alpha: 0.7)
+            bar.strokeColor = .clear
+            pauseButton.addChild(bar)
+        }
+        cam.addChild(pauseButton)
+
+        // The pause screen: dimmed game, PAUSED and a RESUME button.
+        pausePanel.zPosition = 150
+        pausePanel.isHidden = true
+        cam.addChild(pausePanel)
+        pauseDim.alpha = 0.6
+        pausePanel.addChild(pauseDim)
+        pauseTitle.verticalAlignmentMode = .center
+        pausePanel.addChild(pauseTitle)
+        resumeButton.path = CGPath(roundedRect: CGRect(x: -100, y: -26, width: 200, height: 52),
+                                   cornerWidth: 26, cornerHeight: 26, transform: nil)
+        resumeButton.strokeColor = UIColor(red: 0.2, green: 0.9, blue: 1, alpha: 1)
+        resumeButton.fillColor = .clear
+        resumeButton.lineWidth = 2
+        resumeLabel.verticalAlignmentMode = .center
+        resumeButton.addChild(resumeLabel)
+        pausePanel.addChild(resumeButton)
+    }
+
+    private func pauseGame() {
+        guard state == .playing, !isGamePaused else { return }
+        isGamePaused = true
+        lastTouchY = nil
+        pendingDrag = 0
+        pausePanel.isHidden = false
+        isPaused = true                  // stops the actions too (blinking, haptic pulse, ...)
+        MusicPlayer.shared.pauseAll()    // music and thrusters
+    }
+
+    private func resumeGame() {
+        guard isGamePaused else { return }
+        isGamePaused = false
+        pausePanel.isHidden = true
+        isPaused = false
+        lastTime = 0                     // no big time step after the pause
+        MusicPlayer.shared.resumeAll()
+    }
+
     // MARK: - Touch
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first, let view else { return }
+        if isGamePaused {
+            resumeGame()   // RESUME, or a tap anywhere
+            return
+        }
+        if state == .playing, !pauseButton.isHidden,
+           pauseButton.frame.insetBy(dx: -14, dy: -14).contains(touch.location(in: cam)) {
+            pauseGame()
+            return
+        }
         if isSettingsOpen {
             handleSettingsTap(at: touch.location(in: cam))
             return
         }
         if isShipsOpen {
             handleShipsTap(at: touch.location(in: cam))
-            return
-        }
-        if isModesOpen {
-            handleModesTap(at: touch.location(in: cam))
             return
         }
         if isScoresOpen {
@@ -2941,6 +2857,9 @@ final class GameScene: SKScene {
         }
         switch state {
         case .ready:
+            // On the landing screen the game only starts with PLAY (leaveLanding). A touch that
+            // gets through the SwiftUI screens on top of the scene (e.g. the journey screen) must not start it.
+            guard hasLeftLanding else { return }
             startGame()
             lastTouchY = touch.location(in: view).y
         case .playing:
@@ -2972,7 +2891,7 @@ final class GameScene: SKScene {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard state == .playing, let touch = touches.first, let view, let last = lastTouchY else { return }
+        guard state == .playing, !isGamePaused, let touch = touches.first, let view, let last = lastTouchY else { return }
         // View coordinates: y goes down, so invert. View coordinates also ignore camera shake.
         let y = touch.location(in: view).y
         let direction: CGFloat = Setting.invertedControls.isOn ? -1 : 1
@@ -2993,8 +2912,10 @@ final class GameScene: SKScene {
 
     override func update(_ currentTime: TimeInterval) {
         guard isSetUp, size.width > 1 else { return }
+        if isGamePaused { return }   // frozen: nothing moves, and the clock does not run
         let dt = CGFloat(lastTime == 0 ? 0 : min(currentTime - lastTime, 1.0 / 30.0))
         lastTime = currentTime
+        pauseButton.isHidden = state != .playing
 
         updateMusicClock(dt: dt)
         // `step` is dt, except during the lead-in of a ghost race, where it is nudged a little so that

@@ -47,11 +47,6 @@ struct GameContainerView: View {
                     showLanding = false
                     scene.onSettingsClosed = { showLanding = true }
                     scene.openSettings()
-                }, onModes: {
-                    // Same as settings: hide the landing screen so touches reach the scene's modes screen.
-                    showLanding = false
-                    scene.onModesClosed = { showLanding = true }
-                    scene.openModes()
                 }, onScores: {
                     showLanding = false
                     scene.onScoresClosed = { showLanding = true }
