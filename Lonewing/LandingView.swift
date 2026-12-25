@@ -91,16 +91,19 @@ struct LandingView: View {
                     modeRoute(routeWidth: min(500, geo.size.width - 180))   // room left for the black holes
 
                     // The title and PLAY live on the first screen (SplashView).
+                    // A locked level cannot be played until the previous level has reached its distance.
+                    let locked = !selectedMode.isUnlocked
                     Button { onPlay(selectedMode) } label: {
-                        Text("TAP HERE TO PLAY")
+                        Text(locked ? "LOCKED" : "TAP HERE TO PLAY")
                             .font(.system(size: compact ? 16 : 20, weight: .bold, design: .monospaced))
                             .tracking(4)
-                            .foregroundStyle(.yellow)
-                            .shadow(color: .yellow.opacity(pulse ? 0.9 : 0.3), radius: pulse ? 12 : 3)
+                            .foregroundStyle(locked ? Color.white.opacity(0.4) : .yellow)
+                            .shadow(color: .yellow.opacity(locked ? 0 : (pulse ? 0.9 : 0.3)), radius: pulse ? 12 : 3)
                             .padding(.vertical, 8)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(locked)
                     .padding(.top, compact ? 10 : 30)   // extra distance from the route
                 }
 
@@ -185,6 +188,8 @@ struct LandingView: View {
                 let meters = defaults.integer(forKey: key)
                 if mode.isLevel && meters >= Int(GameScene.levelLength) {
                     results[mode] = "COMPLETE"
+                } else if !mode.isUnlocked {
+                    results[mode] = mode.unlockText
                 } else if meters > 0 {
                     results[mode] = "BEST \(lightYearsText(lightYears(Double(meters), mode))) LY"
                 }
@@ -895,45 +900,25 @@ private struct JourneyView: View {
 
     // MARK: - List with levels
 
-    /// One row of the list: a level header or a star / galaxy (index in `stops`).
+    /// One row of the list: a star / galaxy (index in `stops`).
     private enum Row {
-        case header(GameMode)
         case star(Int)
     }
 
-    /// The level a stop belongs to (index in `GameMode.levels`): each level is a fifth of the journey.
-    /// The end of the journey belongs to the last level.
-    private func levelIndex(of stop: JourneyStop) -> Int {
-        min(GameMode.levels.count - 1, Int(stop.lightYears / GameMode.levelLightYears))
-    }
+    /// Every level is the whole journey, so the list is one line of stops.
+    private var rows: [Row] { stops.indices.map { .star($0) } }
 
-    /// Level headers, each followed by the stops of that level.
-    private var rows: [Row] {
-        var rows: [Row] = []
-        for (levelNumber, level) in GameMode.levels.enumerated() {
-            rows.append(.header(level))
-            for (index, stop) in stops.enumerated() where levelIndex(of: stop) == levelNumber {
-                rows.append(.star(index))
-            }
-        }
-        return rows
-    }
-
-    /// How far the player has come in each level in one continuous run from the start of the level
-    /// (the best result of the level), and whether the level was completed.
-    private static func loadProgress() -> [(lightYears: Double, completed: Bool)] {
+    /// The farthest the player has come in one run, in any level (light-years from home).
+    private static func loadProgress() -> Double {
         GameMode.levels.map { level in
             let meters = level.bestKey.map { UserDefaults.standard.integer(forKey: $0) } ?? 0
-            return (meters > 0 ? lightYears(Double(meters), level) : 0, CGFloat(meters) >= GameScene.levelLength)
-        }
+            return meters > 0 ? lightYears(Double(meters), level) : 0
+        }.max() ?? 0
     }
 
-    /// Whether the way from star `a` to the later star `b` has been flown: the run must have reached `b`
-    /// from the start of its level, and every level before it (back to the level of `a`) must be completed.
+    /// Whether the way from star `a` to the later star `b` has been flown.
     private func isFlown(from a: Int, to b: Int) -> Bool {
-        let first = levelIndex(of: stops[a]), last = levelIndex(of: stops[b])
-        guard progress[last].lightYears >= stops[b].lightYears else { return false }
-        return (first..<last).allSatisfy { progress[$0].completed }
+        progress + 1e-6 >= stops[b].lightYears
     }
 
     /// The line to draw through row `k` between the stars before and after it, or `nil` for none.
@@ -943,10 +928,6 @@ private struct JourneyView: View {
         let before = rows[..<k].reversed().lazy.compactMap(star).first
         let after = rows[(k + 1)...].lazy.compactMap(star).first
         switch rows[k] {
-        case .header:
-            guard let before, let after else { return (nil, nil) }
-            let flown = isFlown(from: before, to: after)
-            return (flown, flown)
         case .star(let index):
             return (before.map { isFlown(from: $0, to: index) }, after.map { isFlown(from: index, to: $0) })
         }
@@ -976,18 +957,6 @@ private struct JourneyView: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { k, row in
                     let lines = connectors(at: k, in: rows)
                     switch row {
-                    case .header(let level):
-                        HStack(spacing: 10) {
-                            // Headers have no dot: the line just passes behind them.
-                            lineColumn(above: lines.above, below: lines.below, dotGap: 0)
-                            Text(level.title)
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .tracking(3)
-                                .foregroundStyle(.white.opacity(0.55))
-                            Spacer()
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(height: 40, alignment: .bottom)
                     case .star(let index):
                         let stop = stops[index]
                         let isLast = index == stops.count - 1

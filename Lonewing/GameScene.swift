@@ -49,21 +49,31 @@ enum GameMode: String, CaseIterable {
     /// One of the five levels (the journey), not a special mode.
     var isLevel: Bool { GameMode.levels.contains(self) }
 
-    /// The level after this one; `nil` after the last level and for the special modes.
-    var nextLevel: GameMode? {
-        guard let index = GameMode.levels.firstIndex(of: self), index + 1 < GameMode.levels.count else { return nil }
-        return GameMode.levels[index + 1]
-    }
-
-    /// Light-years from home at the start of a level (0 for the special modes).
-    var journeyStart: Double {
-        guard let index = GameMode.levels.firstIndex(of: self) else { return 0 }
-        return Double(index) * GameMode.levelLightYears
-    }
-
-    /// Each level is a fifth of the journey.
-    static let levelLightYears: Double = 5200
+    /// Every level is the whole journey (0 LY to the Milky Way center); the levels differ in difficulty.
     static let journeyLightYears: Double = 26000
+
+    /// How far (LY) the player must get in the previous level to unlock each level after the first:
+    /// ASTRAY at 5200, FORSAKEN at 7800, ECLIPSE at 10400 and COMET at 13000 LY.
+    static let unlockLightYears: [Double] = [5200, 7800, 10400, 13000]
+
+    /// The level before this one and the light-years needed in it to unlock this level;
+    /// `nil` when nothing is needed (ADRIFT and the special modes).
+    var unlockRequirement: (previous: GameMode, lightYears: Double)? {
+        guard let index = GameMode.levels.firstIndex(of: self), index > 0 else { return nil }
+        return (GameMode.levels[index - 1], GameMode.unlockLightYears[index - 1])
+    }
+
+    /// Whether the player may play this mode, from the saved best result of the previous level.
+    var isUnlocked: Bool {
+        guard let requirement = unlockRequirement, let key = requirement.previous.bestKey else { return true }
+        let meters = UserDefaults.standard.integer(forKey: key)
+        return lightYears(Double(meters), requirement.previous) + 1e-6 >= requirement.lightYears
+    }
+
+    /// Text for a locked level, e.g. "REACH 5200 LY IN ADRIFT".
+    var unlockText: String? {
+        unlockRequirement.map { "REACH \(Int($0.lightYears)) LY IN \($0.previous.title)" }
+    }
 
     /// The five levels, then the three special modes.
     static let levels: [GameMode] = [.adrift, .astray, .forsaken, .eclipse, .comet]
@@ -95,18 +105,15 @@ enum GameMode: String, CaseIterable {
 
 // MARK: - Journey scale (display only: the game itself counts meters)
 
-/// Light-years from home for a distance in meters. ADRIFT starts slowly and speeds up (squared), the
-/// other levels are linear within their fifth of the journey, the special modes are squared.
-/// The scale is not linear, so a difference must be made from two results, never from meters.
+/// Light-years from home for a distance in meters. The five levels are linear and all start at 0 LY
+/// (the whole journey, 26000 LY, is `levelLength` meters); the special modes are squared.
+/// The special modes are not linear, so a difference must be made from two results, never from meters.
 func lightYears(_ meters: Double, _ mode: GameMode) -> Double {
     let m = max(0, meters)   // distance is below 0 at the start of a ghost race
     let length = Double(GameScene.levelLength)
     switch mode {
-    case .adrift:
-        let part = min(m, length) / length
-        return GameMode.levelLightYears * part * part
-    case .astray, .forsaken, .eclipse, .comet:
-        return mode.journeyStart + GameMode.levelLightYears * min(m, length) / length
+    case .adrift, .astray, .forsaken, .eclipse, .comet:
+        return GameMode.journeyLightYears * min(m, length) / length
     case .blackout, .oneLife, .sprint:
         let part = m / 100
         return part * part
@@ -151,8 +158,9 @@ final class GameScene: SKScene {
     private let dragSensitivity: CGFloat = 1.6    // 1.0 = ship follows finger exactly
     private let shipRadius: CGFloat = 8
     private let nearMissDistance: CGFloat = 14
-    /// Every level is a fifth of the journey and this long (meters). The ship that gets here completes the level.
-    static let levelLength: CGFloat = 7200
+    /// The end of a run in a level (meters): the Milky Way center, 26000 LY (7200 m = 5200 LY, linear).
+    /// The run goes on until the ship crashes or gets here.
+    static let levelLength: CGFloat = 36000
     private var levelLength: CGFloat { GameScene.levelLength }
     // The name of a place on the journey: fade in, stay, fade out (seconds), and its highest alpha.
     private let placeSlideTime: TimeInterval = 0.8   // the name slides from the middle to the corner
@@ -1156,10 +1164,8 @@ final class GameScene: SKScene {
         let length = Double(GameScene.levelLength)
         let m: Double
         switch mode {
-        case .adrift:
-            m = length * (ly / GameMode.levelLightYears).squareRoot()
-        case .astray, .forsaken, .eclipse, .comet:
-            m = (ly - mode.journeyStart) / GameMode.levelLightYears * length
+        case .adrift, .astray, .forsaken, .eclipse, .comet:
+            m = ly / GameMode.journeyLightYears * length
         case .blackout, .oneLife, .sprint:
             m = 100 * ly.squareRoot()
         }
@@ -2669,7 +2675,7 @@ final class GameScene: SKScene {
     private func updateMilestones() {
         guard state == .playing, GameMode.levels.contains(mode) else { return }
         let reached = lightYears(Double(distance), mode)
-        let end = mode.journeyStart + GameMode.levelLightYears
+        let end = GameMode.journeyLightYears
         let passed = Int(max(0, reached) / milestoneLY + 1e-6)
         guard passed > lastMilestone else { return }
         lastMilestone = passed
@@ -2898,16 +2904,12 @@ final class GameScene: SKScene {
         let ly = lightYears(Double(levelLength), completed)
         goScore.attributedText = withoutTrailingKern(styled([("\(journeyPercent(ly))%", .white)],
                                                             size: min(size.height * 0.22, 90), weight: .light))
-        let unit = completed == .comet ? "YOU REACHED THE MILKY WAY CENTER" : "OF THE WAY TO THE MILKY WAY CENTER"
-        goUnit.attributedText = withoutTrailingKern(spaced(unit, size: 11, weight: .regular, color: accent))
+        goUnit.attributedText = withoutTrailingKern(spaced("YOU REACHED THE MILKY WAY CENTER", size: 11,
+                                                           weight: .regular, color: accent))
         goUnit.isHidden = false
-        var parts: [(String, UIColor)] = []
-        if completed == .adrift, let place = journeyPlaces.first(where: { abs($0.lightYears - ly) < 0.5 }) {
-            parts.append(("\(place.name)  ·  ", .white))
-        }
-        parts += [(lightYearsText(ly) + " ", .white), ("LY", accent), (" from home", .white)]
-        goSub.attributedText = styled(parts, size: 16, weight: .regular)
-        continueTitle = completed.nextLevel.map { "NEXT: \($0.title)" } ?? "PLAY AGAIN"
+        goSub.attributedText = styled([(lightYearsText(ly) + " ", .white), ("LY", accent), (" from home", .white)],
+                                      size: 16, weight: .regular)
+        continueTitle = "PLAY AGAIN"
         presentGameOverPanel()
     }
 
@@ -3027,12 +3029,8 @@ final class GameScene: SKScene {
                 // CONTINUE (or a tap anywhere else) starts a normal run; RACE GHOST races the ghost.
                 let point = touch.location(in: cam)
                 if state == .finished, mode.isLevel {
-                    // A completed level: the next level starts (after COMET, COMET again).
+                    // The center was reached: the same level starts again.
                     isGhostRace = false
-                    if let next = mode.nextLevel {
-                        mode = next
-                        UserDefaults.standard.set(next.rawValue, forKey: "landing.mode")   // the lobby shows it later
-                    }
                 } else {
                     let wantsGhost = !goGhostButton.isHidden
                         && goGhostButton.frame.insetBy(dx: -12, dy: -12).contains(point)
