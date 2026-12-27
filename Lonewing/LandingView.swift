@@ -4,6 +4,8 @@ import SwiftUI
 /// that opens the lobby (LandingView).
 struct SplashView: View {
     let onPlay: () -> Void
+    /// Opens Versus (a live race on the same Wi-Fi).
+    let onVersus: () -> Void
 
     @State private var pulse = false
     private let neon = Color(red: 0.2, green: 0.9, blue: 1.0)
@@ -50,6 +52,19 @@ struct SplashView: View {
                             .padding(.vertical, compact ? 10 : 14)
                             .overlay(Capsule().stroke(neon, lineWidth: 2))
                             .shadow(color: neon.opacity(pulse ? 0.9 : 0.3), radius: pulse ? 14 : 4)
+                    }
+                    .buttonStyle(.plain)
+
+                    // VERSUS: smaller and less bright than PLAY, which stays the main button.
+                    Button(action: onVersus) {
+                        Text("VERSUS")
+                            .font(.system(size: 14, weight: .bold, design: .monospaced))
+                            .tracking(5)
+                            .foregroundStyle(neon.opacity(0.65))
+                            .padding(.horizontal, 36)
+                            .padding(.vertical, compact ? 6 : 9)
+                            .overlay(Capsule().stroke(neon.opacity(0.5), lineWidth: 1.5))
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }

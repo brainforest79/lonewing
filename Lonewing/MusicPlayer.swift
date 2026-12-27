@@ -83,6 +83,22 @@ final class MusicPlayer: NSObject {
         return time
     }
 
+    /// Moves the game track by a small step (it never restarts), also across the loop point. The volume goes down
+    /// for a moment around the jump, so there is no click.
+    func shiftGameTrack(by delta: TimeInterval) {
+        guard let player = players[.game], player.isPlaying, delta.isFinite else { return }
+        let wanted = current == .game ? currentVolume : player.volume
+        player.setVolume(0, fadeDuration: 0.03)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self, weak player] in
+            guard let self, let player, player.isPlaying else { return }
+            let duration = player.duration
+            var time = (player.currentTime + delta).truncatingRemainder(dividingBy: duration)
+            if time < 0 { time += duration }
+            player.currentTime = time
+            player.setVolume(self.current == .game ? self.currentVolume : wanted, fadeDuration: 0.08)
+        }
+    }
+
     /// Length of the game track in seconds (176.8 if the file is missing).
     var gameTrackDuration: TimeInterval { players[.game]?.duration ?? 176.8 }
 

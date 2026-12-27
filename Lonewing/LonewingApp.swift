@@ -29,6 +29,9 @@ struct GameContainerView: View {
     /// The first screen (title + PLAY); PLAY opens the lobby.
     @State private var showSplash = true
     @State private var showLanding = false
+    /// Versus: the state lives here, not in the scene. Nothing runs on the network until the page opens.
+    @State private var versus = VersusSession()
+    @State private var showVersus = false
 
     var body: some View {
         ZStack {
@@ -43,6 +46,19 @@ struct GameContainerView: View {
                         showSplash = false
                         showLanding = true
                     }
+                }, onVersus: {
+                    withAnimation(.easeOut(duration: 0.25)) { showVersus = true }
+                })
+                // The title screen stays in place but gives way to Versus (and to the race on the scene).
+                .opacity(showVersus ? 0 : 1)
+                .allowsHitTesting(!showVersus)
+                .accessibilityHidden(showVersus)
+                .transition(.opacity)
+            }
+
+            if showVersus {
+                VersusView(session: versus, onClose: {
+                    withAnimation(.easeOut(duration: 0.25)) { showVersus = false }
                 })
                 .transition(.opacity)
             }
@@ -73,6 +89,9 @@ struct GameContainerView: View {
         }
         .onAppear {
             MusicPlayer.shared.lobby()
+            // Versus: the session shows its race in the scene; the scene tells the session about the player's ship.
+            versus.display = scene
+            scene.raceReporter = versus
             scene.onReturnToLobby = {
                 withAnimation(.easeIn(duration: 0.25)) { showLanding = true }
             }

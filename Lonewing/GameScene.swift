@@ -504,6 +504,24 @@ final class GameScene: SKScene {
     private var versusCourse: VersusCourse?
     private var nextMissileIndex = 0
     private var isVersusRun: Bool { versusSeed != nil }
+    // Network race (a race from the Versus waiting room). It is a seeded run whose clock is the shared race clock.
+    /// Where the session gets the values of the race from, and where it hears about the end of the player's run.
+    weak var raceReporter: VersusRaceReporter?
+    private var isNetworkRace = false
+    private var networkStartAt: TimeInterval = 0       // the start of the race, on the clock of CACurrentMediaTime
+    private var clockCorrection: TimeInterval?         // CACurrentMediaTime() minus the time of update(), made once
+    private var networkTime: CGFloat = 0               // the shared race clock; goes on after the run of the player ends
+    private var versusHits = 0                         // rocks and missiles that hit the ship in this run
+    private var reportTimer: CGFloat = 0
+    private var songSyncDue: TimeInterval?             // the time of update() for the next measure of the song
+    private var songSyncStep = 0                       // 0 = first measure, 1 = measure again, 2 = done
+    private var opponentShips: [Int: OpponentShip] = [:]
+    private let countdownLabel = SKLabelNode(fontNamed: "Menlo-Bold")
+    private let flyingLabel = SKLabelNode(fontNamed: "Menlo")
+    private var shownCountdown = 0
+    private var shownFlying = ""
+    /// Opponents are shown where they were this long ago, so that they fly correctly around the rocks and walls.
+    private let opponentDelay: CGFloat = 0.1
     #if DEBUG
     private let versusInfoLabel = SKLabelNode(fontNamed: "Menlo")   // level, seed and fingerprint
     #endif
@@ -929,6 +947,7 @@ final class GameScene: SKScene {
         cam.addChild(medalMoment)
 
         buildGoldenRecord()
+        buildNetworkRaceUI()
 
         #if DEBUG
         versusInfoLabel.fontSize = 10
@@ -1100,6 +1119,7 @@ final class GameScene: SKScene {
     private func hitObstacle(at index: Int) {
         let obstacle = obstacles.remove(at: index)
         rockHits += 1   // UNTOUCHED needs none of these
+        versusHits += 1
         recording?.hits.append(GhostRun.Hit(meter: distance, isLarge: obstacle.radius > largeObstacleRadius))
         let damage = obstacle.radius > largeObstacleRadius ? 2 : 1
         let position = obstacle.node.position
@@ -1131,6 +1151,7 @@ final class GameScene: SKScene {
     /// Called when a missile hits the ship: it takes 2 shield points (a large rock's damage) instead of killing.
     /// With no shield left (and always in One life) the hit still destroys the ship.
     private func hitByMissile() {
+        versusHits += 1
         guard shieldPoints > 0 else { crash(); return }
         streak = 0
         streakMisses = 0
@@ -2424,6 +2445,7 @@ final class GameScene: SKScene {
         scoreLabel.position = CGPoint(x: textRight, y: size.height / 2 - 40)
         bestLabel.position = CGPoint(x: textRight, y: size.height / 2 - 60)
         streakLabel.position = CGPoint(x: textRight, y: size.height / 2 - 82)
+        flyingLabel.position = CGPoint(x: 0, y: size.height / 2 - 28)
         streakBig.fontSize = min(size.height * 0.26, 110)
         streakBig.position = CGPoint(x: 0, y: size.height * 0.27)   // high up, not in front of the ship
         shieldHUD.position = CGPoint(x: -size.width / 2 + margin + 34, y: size.height / 2 - 34)
@@ -2524,6 +2546,7 @@ final class GameScene: SKScene {
         resetShield()
         // Medal counters of the run
         rockHits = 0
+        versusHits = 0
         closeCalls = 0
         shieldWasEmpty = false
         isAnswerRun = false
@@ -2629,7 +2652,14 @@ final class GameScene: SKScene {
 
     /// The race is over: the same screen as a completed level, but nothing is saved.
     private func completeVersusRace() {
-        beginFinish { [weak self] in self?.showVersusComplete() }
+        beginFinish { [weak self] in
+            guard let self else { return }
+            if self.isNetworkRace {
+                self.raceReporter?.raceFinished(hits: self.versusHits)   // the results page of Versus shows the rest
+            } else {
+                self.showVersusComplete()
+            }
+        }
     }
 
     /// Boost and finish values are zero at the start of every run.
@@ -2683,7 +2713,9 @@ final class GameScene: SKScene {
     /// Sets up a ghost race: recorded terrain, no rocks yet, a flat lead-in and the ship in the open space.
     private func beginRace(against run: GhostRun) {
         activeRace = run
-        let wait = raceLeadInWait(firstRockTime: run.firstRockTime)
+        // A network race starts at the shared moment; every other race waits for the beat.
+        let wait = isNetworkRace ? max(0, networkStartAt - CACurrentMediaTime())
+                                 : raceLeadInWait(firstRockTime: run.firstRockTime)
         raceLeadIn = CGFloat(wait)
         runTime = -raceLeadIn
         distance = runTime * startSpeed / metersPerPoint
@@ -2931,6 +2963,10 @@ final class GameScene: SKScene {
                 // The game may have been reset meanwhile (e.g. size change, back to the lobby):
                 // then the result screen must not appear on top of the landing screen.
                 guard let self, self.state == .crashed else { return }
+                if self.isNetworkRace {
+                    self.raceReporter?.raceOut(meters: score, hits: self.versusHits)
+                    return
+                }
                 self.showGameOver(score: score, previousBest: previousBest, isNewBest: isNewBest)
                 self.canRestart = true
             }
@@ -3698,7 +3734,7 @@ final class GameScene: SKScene {
         case .playing:
             lastTouchY = touch.location(in: view).y
         case .crashed, .finished:
-            guard canRestart else { return }
+            guard canRestart, !isNetworkRace else { return }   // a network race has no PLAY AGAIN and no lobby icon
             if lobbyIcon.frame.insetBy(dx: -16, dy: -16).contains(touch.location(in: cam)) {
                 returnToLobby()
             } else {
@@ -3749,7 +3785,12 @@ final class GameScene: SKScene {
         if isGamePaused { return }   // frozen: nothing moves, and the clock does not run
         let dt = CGFloat(lastTime == 0 ? 0 : min(currentTime - lastTime, 1.0 / 30.0))
         lastTime = currentTime
-        pauseButton.isHidden = state != .playing
+        pauseButton.isHidden = state != .playing || isNetworkRace   // no pause in a network race
+        if isNetworkRace, clockCorrection == nil {
+            // update() and CACurrentMediaTime() should be the same clock; if not, the difference is corrected.
+            let difference = CACurrentMediaTime() - currentTime
+            clockCorrection = abs(difference) < 0.1 ? 0 : difference
+        }
         updateShieldLiquid(dt: dt)
 
         updateMusicClock(dt: dt)
@@ -3757,9 +3798,16 @@ final class GameScene: SKScene {
         // the first rock lands on the beat. Distance and scrolling use the same step.
         var step = dt
         var versusScroll: CGFloat?   // seeded run: the scroll of this frame, exact
+        if state == .playing, isNetworkRace, networkLag(currentTime) > 3 {
+            crash()   // more than 3 s late: out at the current distance
+        }
         if state == .playing {
             let offsetBefore = courseOffset
-            if runTime < 0 { step += leadInCorrection(dt: dt) }
+            if isNetworkRace {
+                step = networkStep(dt: dt, currentTime: currentTime)
+            } else if runTime < 0 {
+                step += leadInCorrection(dt: dt)
+            }
             runTime += step
             baseSpeedValue = speed(at: runTime)
             // Sprint: the boost changes the real speed; baseSpeedValue stays without it.
@@ -3807,6 +3855,7 @@ final class GameScene: SKScene {
         updateShip(dt: dt)
         recordFlight()
         updateGhostShip(dt: dt)
+        if isNetworkRace { updateNetworkRace(dt: dt, currentTime: currentTime) }
         updateEclipse()
         updateSpeedLines(speed: scrollSpeed, dt: dt)
         updateParallax(scrolled: scrolled)
@@ -5238,5 +5287,298 @@ final class GameScene: SKScene {
         b.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
         return UIColor(red: r1 + (r2 - r1) * t, green: g1 + (g2 - g1) * t,
                        blue: b1 + (b2 - b1) * t, alpha: a1 + (a2 - a1) * t)
+    }
+}
+
+// MARK: - Versus network race
+
+/// One opponent: its node and the last positions that were received (the last second).
+private final class OpponentShip {
+    let slot: Int
+    let color: UIColor
+    let container = SKNode()
+    let shape: SKShapeNode
+    var times: [Double] = []
+    var ys: [CGFloat] = []
+    var lastY: CGFloat?
+
+    init(_ opponent: VersusOpponent) {
+        slot = opponent.slot
+        color = opponent.color
+        shape = SKShapeNode(path: opponent.ship.path(scale: 1))
+        shape.strokeColor = opponent.color
+        shape.fillColor = opponent.color.withAlphaComponent(0.12)
+        shape.lineWidth = 1.5
+        shape.glowWidth = 0
+        shape.alpha = 0.55
+        container.addChild(shape)
+        let label = SKLabelNode(fontNamed: "Menlo")
+        label.text = opponent.name
+        label.fontSize = 9
+        label.fontColor = opponent.color
+        label.alpha = 0.6
+        label.verticalAlignmentMode = .bottom
+        label.horizontalAlignmentMode = .center
+        label.position = CGPoint(x: 0, y: 16)
+        container.addChild(label)
+        container.zPosition = 4.5   // below the ship of the player
+        container.isHidden = true   // until the first position arrives
+    }
+
+    /// The height at a time: interpolated between the two samples around it, the last one if there is no newer one.
+    func y(at time: Double) -> CGFloat? {
+        guard let lastTime = times.last, let lastY = ys.last else { return nil }
+        if time >= lastTime { return lastY }
+        guard let firstTime = times.first, time > firstTime else { return ys.first }
+        var i = times.count - 1
+        while i > 0, times[i - 1] > time { i -= 1 }   // times[i-1] <= time < times[i]
+        let a = times[i - 1], b = times[i]
+        let f = b > a ? CGFloat((time - a) / (b - a)) : 1
+        return ys[i - 1] + (ys[i] - ys[i - 1]) * f
+    }
+}
+
+extension GameScene: VersusRaceDisplay {
+    private func buildNetworkRaceUI() {
+        countdownLabel.fontSize = 120
+        countdownLabel.fontColor = UIColor(white: 1, alpha: 0.9)
+        countdownLabel.verticalAlignmentMode = .center
+        countdownLabel.horizontalAlignmentMode = .center
+        countdownLabel.zPosition = 95
+        countdownLabel.isHidden = true
+        cam.addChild(countdownLabel)
+        flyingLabel.fontSize = 11
+        flyingLabel.fontColor = UIColor(white: 1, alpha: 0.7)
+        flyingLabel.verticalAlignmentMode = .center
+        flyingLabel.horizontalAlignmentMode = .center
+        flyingLabel.zPosition = 95
+        flyingLabel.isHidden = true
+        cam.addChild(flyingLabel)
+    }
+
+    /// Starts a race from the waiting room with the course that is ready. `startAt` is on the clock of
+    /// CACurrentMediaTime() of this phone (the session has changed it from the clock of the host).
+    func startVersusRace(course: VersusCourse, startAt: TimeInterval, opponents: [VersusOpponent]) {
+        removeOpponentNodes(animated: false)
+        isNetworkRace = true
+        networkStartAt = startAt
+        clockCorrection = nil
+        reportTimer = 0
+        songSyncDue = nil
+        songSyncStep = 0
+        shownCountdown = 0
+        mode = course.level
+        isGhostRace = false
+        versusSeed = course.seed
+        versusCourse = course
+        enterFixedPlayArea()   // a new size resets the game ...
+        resetGame()            // ... and when the size is right already, this does it
+        hasLeftLanding = true
+        scoreLabel.isHidden = false
+        bestLabel.isHidden = false
+        shieldHUD.isHidden = false
+        for opponent in opponents {
+            let ship = OpponentShip(opponent)
+            opponentShips[opponent.slot] = ship
+            addChild(ship.container)
+        }
+        startGame()   // uses versusCourse, which is ready: beginRace sets runTime to now - startAt
+        networkTime = runTime
+        setFlying(opponents.count + 1, of: opponents.count + 1)
+    }
+
+    /// The run time that the shared clock asks for now.
+    private func networkTarget(_ currentTime: TimeInterval) -> CGFloat {
+        CGFloat(currentTime + (clockCorrection ?? 0) - networkStartAt)
+    }
+
+    /// How many seconds this phone is late against the shared clock (0 during the lead-in).
+    fileprivate func networkLag(_ currentTime: TimeInterval) -> CGFloat {
+        runTime > 0 ? networkTarget(currentTime) - runTime : 0
+    }
+
+    /// The step of the run time of this frame. Before the start it is exactly what the clock asks for. After
+    /// the start it is dt, with at most 25 percent of dt added or taken away to get back to the clock without a jump.
+    fileprivate func networkStep(dt: CGFloat, currentTime: TimeInterval) -> CGFloat {
+        let target = networkTarget(currentTime)
+        if runTime < 0 { return max(0, target - runTime) }
+        let limit = 0.25 * dt
+        return dt + max(-limit, min(limit, target - (runTime + dt)))
+    }
+
+    /// Everything of a network race that happens after the normal frame: the clock of the others, the song,
+    /// the countdown, the ships of the others and the values for the session.
+    fileprivate func updateNetworkRace(dt: CGFloat, currentTime: TimeInterval) {
+        if state == .playing {
+            networkTime = runTime
+            // Without music the song clock follows the race clock (an even beat at run time 0).
+            if MusicPlayer.shared.gameTrackTime == nil {
+                let duration = MusicPlayer.shared.gameTrackDuration
+                let t = TimeInterval(runTime).truncatingRemainder(dividingBy: duration)
+                musicTime = t < 0 ? t + duration : t
+            }
+            reportTimer += dt
+            if reportTimer >= 1.0 / 30 {
+                reportTimer = reportTimer.truncatingRemainder(dividingBy: 1.0 / 30)
+                raceReporter?.raceFrame(runTime: Double(runTime), y: Double(ship.position.y), hits: versusHits)
+            }
+        } else {
+            networkTime = networkTarget(currentTime)   // the others fly on
+        }
+        updateCountdown()
+        syncSong(currentTime: currentTime)
+        updateOpponents(dt: dt)
+    }
+
+    /// 3, 2, 1 in the middle of the screen while the run time is between -3 and 0.
+    private func updateCountdown() {
+        var number = 0
+        if state == .playing, runTime < 0 {
+            let n = Int((-runTime).rounded(.up))
+            if n >= 1 && n <= 3 { number = n }
+        }
+        guard number != shownCountdown else { return }
+        shownCountdown = number
+        countdownLabel.removeAllActions()
+        if number == 0 {
+            countdownLabel.isHidden = true
+        } else {
+            countdownLabel.text = "\(number)"
+            countdownLabel.isHidden = false
+            countdownLabel.setScale(1.25)
+            countdownLabel.run(.scale(to: 1, duration: 0.25))
+        }
+    }
+
+    // MARK: The song
+
+    /// How far the song is from "an even beat at run time 0" (-0.353 ... 0.353 s): the song time at run time 0
+    /// minus the nearest multiple of 2 beats. nil when the music is off.
+    private func songError() -> TimeInterval? {
+        guard let track = MusicPlayer.shared.gameTrackTime else { return nil }
+        let duration = MusicPlayer.shared.gameTrackDuration
+        var atZero = track - TimeInterval(runTime)   // run time is below 0 in the lead-in
+        if atZero >= duration { atZero -= duration }   // the beats start again at 0 there (as in raceLeadInWait)
+        let period = 2 * beatInterval
+        var error = atZero.truncatingRemainder(dividingBy: period)
+        if error > period / 2 { error -= period }
+        if error < -period / 2 { error += period }
+        return error
+    }
+
+    /// About 1 s after the game track started, the song is moved by the smallest step so that an even beat is at run
+    /// time 0. It never restarts. Then it is measured again, and corrected one more time if it is more than 0.03 s
+    /// off. Nothing changes after run time -0.5.
+    private func syncSong(currentTime: TimeInterval) {
+        guard songSyncStep < 2, state == .playing else { return }
+        guard runTime < -0.5 else { songSyncStep = 2; return }
+        guard let due = songSyncDue else {
+            songSyncDue = currentTime + 1.0   // the track started with startGame()
+            return
+        }
+        guard currentTime >= due else { return }
+        if let error = songError() {
+            if abs(error) > 0.03 { MusicPlayer.shared.shiftGameTrack(by: -error) }
+        }
+        songSyncStep += 1
+        songSyncDue = currentTime + 0.5   // the shift takes 0.04 s; then measure again
+    }
+
+    // MARK: The other ships
+
+    func opponentSample(slot: Int, runTime time: Double, y: Double) {
+        guard isNetworkRace, let opponent = opponentShips[slot], time.isFinite, y.isFinite,
+              time > (opponent.times.last ?? -.infinity) else { return }
+        opponent.times.append(time)
+        opponent.ys.append(CGFloat(y))
+        // Only the last second is needed (and always the two samples around a time).
+        while opponent.times.count > 2, opponent.times[1] < time - 1 {
+            opponent.times.removeFirst()
+            opponent.ys.removeFirst()
+        }
+    }
+
+    private func updateOpponents(dt: CGFloat) {
+        guard !opponentShips.isEmpty else { return }
+        let time = networkTime - opponentDelay
+        let scrollNow = distanceScrolled(upTo: networkTime)
+        let x = max(30, ship.position.x - (scrollNow - distanceScrolled(upTo: time)))
+        for opponent in opponentShips.values {
+            guard let y = opponent.y(at: Double(time)) else { continue }
+            opponent.container.isHidden = false
+            opponent.container.position = CGPoint(x: x, y: y)
+            // Tilt from the change of y, as the ghost ship does (the slope of the path).
+            if let last = opponent.lastY, dt > 0 {
+                let angle = atan2((y - last) / dt, max(speedValue, 1)) * 0.8
+                opponent.shape.zRotation += (angle - opponent.shape.zRotation) * 0.3
+            }
+            opponent.lastY = y
+        }
+    }
+
+    /// An opponent crashed: a burst in its color at its place, then the ship is gone.
+    func opponentOut(slot: Int) {
+        guard let opponent = opponentShips.removeValue(forKey: slot) else { return }
+        if !opponent.container.isHidden {
+            showGhostBurst(at: opponent.container.position, size: 1.6, color: opponent.color)
+        }
+        opponent.container.removeFromParent()
+    }
+
+    /// An opponent finished or the connection was lost: the ship fades out.
+    func opponentGone(slot: Int) {
+        guard let opponent = opponentShips.removeValue(forKey: slot) else { return }
+        opponent.container.run(.sequence([.fadeOut(withDuration: 0.5), .removeFromParent()]))
+    }
+
+    func removeOpponents() {
+        removeOpponentNodes(animated: true)
+        setFlying(0, of: 0)
+    }
+
+    private func removeOpponentNodes(animated: Bool) {
+        for opponent in opponentShips.values {
+            if animated {
+                opponent.container.run(.sequence([.fadeOut(withDuration: 0.3), .removeFromParent()]))
+            } else {
+                opponent.container.removeFromParent()
+            }
+        }
+        opponentShips = [:]
+    }
+
+    /// "FLYING 3 / 4" at the top center. The text only changes when the numbers change.
+    func setFlying(_ flying: Int, of total: Int) {
+        guard isNetworkRace, total > 0 else {
+            shownFlying = ""
+            flyingLabel.isHidden = true
+            return
+        }
+        let text = "FLYING \(flying) / \(total)"
+        guard text != shownFlying else { return }
+        shownFlying = text
+        flyingLabel.text = text
+        flyingLabel.isHidden = false
+    }
+
+    /// The race is over for this phone: the same clean-up as going back to the lobby from a seeded run, without
+    /// telling the landing screen. The opponents are removed.
+    func endVersusRace() {
+        removeOpponentNodes(animated: false)
+        isNetworkRace = false
+        shownCountdown = 0
+        countdownLabel.removeAllActions()
+        countdownLabel.isHidden = true
+        shownFlying = ""
+        flyingLabel.isHidden = true
+        hasLeftLanding = false
+        isGhostRace = false
+        mode = .adrift
+        versusSeed = nil
+        versusCourse = nil
+        updateVersusInfo()
+        leaveFixedPlayArea()
+        resetGame()
+        MusicPlayer.shared.lobby()
     }
 }

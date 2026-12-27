@@ -177,6 +177,7 @@
 				DEVELOPMENT_TEAM = ULPHR2RCA7;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Lonewing-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "A Lone Odyssey";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -206,6 +207,7 @@
 				DEVELOPMENT_TEAM = ULPHR2RCA7;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Lonewing-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "A Lone Odyssey";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
