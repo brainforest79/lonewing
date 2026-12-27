@@ -41,7 +41,7 @@ func groupedNumber(_ value: Int) -> String {
 // MARK: - The medals
 
 enum MedalGroup: CaseIterable {
-    case places, levels, modes, flight, logbook
+    case places, levels, modes, flight, logbook, secrets
 
     var title: String {
         switch self {
@@ -50,11 +50,12 @@ enum MedalGroup: CaseIterable {
         case .modes: "MODES"
         case .flight: "FLIGHT"
         case .logbook: "LOGBOOK"
+        case .secrets: "SECRETS"
         }
     }
 }
 
-/// The 27 medals. The raw values are saved ("medals.earned"), so never change them.
+/// The 37 medals. The raw values are saved ("medals.earned"), so never change them.
 enum Medal: String, CaseIterable {
     // Places: passing the place in one of the five levels.
     case proximaCentauri, pleiades, orionNebula, ringNebula, lagoonNebula, cassiopeiaA, omegaCentauri
@@ -66,6 +67,11 @@ enum Medal: String, CaseIterable {
     case untouched, closeCall, secondWind, pastSelf, directHit, evasion, lastLight, threadTheNeedle
     // Logbook: from the totals of all runs
     case oneMoreTime, soClose, lightYearsFromHome, wanderer
+    // Secrets (Easter eggs): hidden on the medal screen until they are earned
+    case eventHorizon, turnAround, spaghettified, theAnswer
+    // Secrets: the five tributes of the star days (see StarDay)
+    case firstInOrbit, poyekhali, oneSmallStep, seventyTwoSeconds, notAlone
+    case saveTheDate
 
     /// The name of the place in `journeyPlaces` (places only).
     var placeName: String? {
@@ -112,6 +118,8 @@ enum Medal: String, CaseIterable {
         case .untouched, .closeCall, .secondWind, .pastSelf, .directHit, .evasion, .lastLight, .threadTheNeedle:
             .flight
         case .oneMoreTime, .soClose, .lightYearsFromHome, .wanderer: .logbook
+        case .eventHorizon, .turnAround, .spaghettified, .theAnswer,
+             .firstInOrbit, .poyekhali, .oneSmallStep, .seventyTwoSeconds, .notAlone, .saveTheDate: .secrets
         }
     }
 
@@ -134,6 +142,16 @@ enum Medal: String, CaseIterable {
         case .soClose: return "SO CLOSE"
         case .lightYearsFromHome: return "LIGHT-YEARS FROM HOME"
         case .wanderer: return "WANDERER"
+        case .eventHorizon: return "EVENT HORIZON"
+        case .turnAround: return "TURN AROUND"
+        case .spaghettified: return "SPAGHETTIFIED"
+        case .theAnswer: return "THE ANSWER"
+        case .firstInOrbit: return "FIRST IN ORBIT"
+        case .poyekhali: return "POYEKHALI!"
+        case .saveTheDate: return "SAVE THE DATE"
+        case .oneSmallStep: return "ONE SMALL STEP"
+        case .seventyTwoSeconds: return "72 SECONDS"
+        case .notAlone: return "NOT ALONE"
         default: return rawValue.uppercased()
         }
     }
@@ -164,7 +182,34 @@ enum Medal: String, CaseIterable {
             return "Fly \(groupedNumber(Int(MedalRules.lightYearsFromHomeTotal))) LY in total."
         case .wanderer:
             return "Fly in all \(GameMode.levels.count) levels and all \(GameMode.specials.count) modes."
+        case .eventHorizon: return "Fly through the black hole."
+        case .turnAround: return "Turn the ship around with two fingers."
+        case .spaghettified: return "Fly through the black hole five times in a row."
+        case .theAnswer: return "Crash at 42 LY."
+        case .firstInOrbit: return "Find the tribute to Laika on 3 November."
+        case .poyekhali: return "Find the tribute to Yuri Gagarin on 12 April."
+        case .oneSmallStep: return "Find the tribute to Apollo 11 on 20 July."
+        case .seventyTwoSeconds: return "Find the tribute to the Wow! signal on 15 August."
+        case .notAlone: return "Find the tribute to Laser Dog on 28 August."
+        case .saveTheDate: return "Find THE DATES behind THE JOURNEY."
         default: return ""
+        }
+    }
+
+    /// A hint for a secret medal that is not earned yet (shown in place of the rule). Nil for all other medals.
+    var hint: String? {
+        switch self {
+        case .eventHorizon: "Some say that the route has no end."
+        case .turnAround: "There is no way to turn around. Is that true?"
+        case .spaghettified: "One time is not enough for a black hole."
+        case .theAnswer: "Life, the universe and everything."
+        case .firstInOrbit: "On 3 November, the stars remember a small dog."
+        case .poyekhali: "On 12 April, the stars remember the first of us."
+        case .oneSmallStep: "On 20 July, the stars remember a landing."
+        case .seventyTwoSeconds: "On 15 August, somebody said Wow!"
+        case .notAlone: "On 28 August, somebody left you a message."
+        case .saveTheDate: "The journey has another side."
+        default: nil
         }
     }
 
@@ -196,6 +241,16 @@ enum MedalArt {
             }
         }
         return result
+    }()
+
+    /// The picture of a secret medal that is not earned yet. It is not a medal, so it is not in `Medal`.
+    static let secret: UIImage? = {
+        if let path = Bundle.main.path(forResource: "medalSecret", ofType: "png"),
+           let image = UIImage(contentsOfFile: path) {
+            return image
+        }
+        assertionFailure("Missing picture medalSecret.png")
+        return nil
     }()
 
     /// The gold of the game.

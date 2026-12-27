@@ -8,6 +8,23 @@ struct SplashView: View {
     @State private var pulse = false
     private let neon = Color(red: 0.2, green: 0.9, blue: 1.0)
 
+    // Secret: hold a finger on the title and the neon letters go out one by one.
+    private static let titleText = "A LONE ODYSSEY"
+    /// The words of the title as letters. The spaces between the words are empty room, not letters.
+    private static let titleWords: [[Character]] = titleText.split(separator: " ").map { Array($0) }
+    private static let letterCount = titleWords.reduce(0) { $0 + $1.count }
+    /// What VoiceOver says.
+    private static let titleSpoken = "A Lone Odyssey"
+    /// Seconds between two letters going out / coming on again.
+    private static let outStep = 0.08
+    private static let backStep = 0.055
+    /// 1 = lit, 0 = out, for each letter (not for the spaces).
+    @State private var letterLevels = Array(repeating: 1.0, count: SplashView.letterCount)
+    @GestureState private var isHoldingTitle = false
+    @State private var outTask: Task<Void, Never>?
+    @State private var backTask: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         GeometryReader { geo in
             let compact = geo.size.height < 350
@@ -17,11 +34,7 @@ struct SplashView: View {
 
                 VStack(spacing: compact ? 12 : 28) {
                     VStack(spacing: 6) {
-                        Text("LONEWING")
-                            .font(.system(size: compact ? 40 : 52, weight: .black, design: .monospaced))
-                            .foregroundStyle(neon)
-                            .shadow(color: neon, radius: 12)
-                            .shadow(color: neon.opacity(0.6), radius: 28)
+                        titleLetters(compact: compact, availableWidth: geo.size.width)
                         Text("FLY THE NEON TUNNEL")
                             .font(.system(size: 13, weight: .regular, design: .monospaced))
                             .tracking(4)
@@ -45,6 +58,101 @@ struct SplashView: View {
         }
         .onAppear {
             withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { pulse = true }
+        }
+        .onDisappear {
+            outTask?.cancel()
+            backTask?.cancel()
+        }
+    }
+
+    // MARK: - Neon letters
+
+    /// The title as letters in one line. Lit, it looks like one text with both shadows; a letter that is out has
+    /// no glow and an alpha of 0.12. The size and the letter spacing get smaller together until the title has
+    /// 24 points free on both sides. Only the title takes the touch.
+    private func titleLetters(compact: Bool, availableWidth: CGFloat) -> some View {
+        let words = SplashView.titleWords
+        // Widths as parts of the font size (the monospaced advance is about 0.6; a little extra for safety).
+        let advance: CGFloat = 0.62, letterGap: CGFloat = 0.06, wordGap: CGFloat = 0.9
+        let letters = CGFloat(SplashView.letterCount)
+        let widthPerPoint = letters * advance
+            + (letters - CGFloat(words.count)) * letterGap
+            + CGFloat(words.count - 1) * wordGap
+        let baseSize: CGFloat = compact ? 40 : 52
+        let fit = max(0, availableWidth - 48) / (widthPerPoint * baseSize)
+        let size = baseSize * min(1, fit)
+        var offsets: [Int] = []   // the number of the first letter of each word
+        var running = 0
+        for word in words { offsets.append(running); running += word.count }
+
+        return HStack(spacing: wordGap * size) {
+            ForEach(words.indices, id: \.self) { w in
+                HStack(spacing: letterGap * size) {
+                    ForEach(words[w].indices, id: \.self) { k in
+                        let level = letterLevels[offsets[w] + k]
+                        Text(String(words[w][k]))
+                            .font(.system(size: size, weight: .black, design: .monospaced))
+                            .foregroundStyle(neon)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .shadow(color: neon.opacity(level), radius: 12)
+                            .shadow(color: neon.opacity(0.6 * level), radius: 28)
+                            .opacity(0.12 + 0.88 * level)
+                    }
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).updating($isHoldingTitle) { _, state, _ in state = true })
+        .onChange(of: isHoldingTitle) { _, holding in
+            if holding { fingerDown() } else { fingerUp() }   // also when the system cancels the touch
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(SplashView.titleSpoken)
+    }
+
+    /// No flicker with Reduce Motion or with SCREEN FLASHES off: only a fade.
+    private var flickers: Bool { !reduceMotion && Setting.flashes.isOn }
+
+    /// After 0.6 s the letters go out from left to right (`outStep` apart), and stay out while the finger stays.
+    private func fingerDown() {
+        outTask?.cancel()
+        backTask?.cancel()
+        outTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(0.6))
+            for i in letterLevels.indices {
+                if Task.isCancelled { return }
+                withAnimation(.easeOut(duration: flickers ? 0.08 : 0.3)) { letterLevels[i] = 0 }
+                try? await Task.sleep(for: .seconds(SplashView.outStep))
+            }
+        }
+    }
+
+    /// After 0.4 s the letters that are out come on again from left to right, `backStep` apart.
+    private func fingerUp() {
+        outTask?.cancel()
+        guard letterLevels.contains(where: { $0 < 1 }) else { return }
+        backTask?.cancel()
+        backTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(0.4))
+            for i in letterLevels.indices {
+                if Task.isCancelled { return }
+                if letterLevels[i] < 1 {
+                    if flickers {
+                        // On, a short dip, on: one flicker in the time of this letter (the old shape, in the new time).
+                        let f = SplashView.backStep / 0.08
+                        withAnimation(.linear(duration: 0.02 * f)) { letterLevels[i] = 1 }
+                        try? await Task.sleep(for: .seconds(0.03 * f))
+                        withAnimation(.linear(duration: 0.02 * f)) { letterLevels[i] = 0.3 }
+                        try? await Task.sleep(for: .seconds(0.03 * f))
+                        withAnimation(.linear(duration: 0.02 * f)) { letterLevels[i] = 1 }
+                        try? await Task.sleep(for: .seconds(0.02 * f))
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.3)) { letterLevels[i] = 1 }
+                        try? await Task.sleep(for: .seconds(SplashView.backStep))
+                    }
+                }
+            }
         }
     }
 }
@@ -73,7 +181,22 @@ struct LandingView: View {
     @State private var wrapDirection = 0
     @State private var showJourney = false
     @State private var showMedals = false
+    /// The angle of the two-finger turn (degrees); nil when no such gesture is active. Also nil when the system
+    /// cancels the gesture, so the ship can never stay at an angle.
+    @GestureState private var twoFingerAngle: Double? = nil
+    /// The time of the last change of the two-finger gesture. A reference type, so a change does not draw
+    /// the whole screen again.
+    @State private var twoFingerClock = TwoFingerClock()
+    /// The time of the last touch anywhere on the screen (for the bored ship).
+    @State private var idleClock = IdleClock()
+    /// The "NEW MEDAL" message on this screen.
+    @State private var messageMedal: Medal?
+    @State private var messageOpacity: Double = 0
+    @State private var messageTask: Task<Void, Never>?
+    /// Passes through the black hole since the last normal move (SPAGHETTIFIED needs five in a row).
+    @State private var blackHolePasses = 0
     #if DEBUG
+    @State private var eggTest = EasterEggs.isTesting
     @State private var showDebug = false
     @State private var showResetConfirmation = false
     #endif
@@ -96,7 +219,10 @@ struct LandingView: View {
                     // The title and PLAY live on the first screen (SplashView).
                     // A locked level cannot be played until the previous level has reached its distance.
                     let locked = !selectedMode.isUnlocked
-                    Button { onPlay(selectedMode) } label: {
+                    Button {
+                        guard !isTwoFingerBusy else { return }
+                        onPlay(selectedMode)
+                    } label: {
                         Text(locked ? "LOCKED" : "TAP HERE TO PLAY")
                             .font(.system(size: compact ? 16 : 20, weight: .bold, design: .monospaced))
                             .tracking(4)
@@ -126,7 +252,7 @@ struct LandingView: View {
                 .padding(.top, 12)
 
                 if showJourney {
-                    JourneyView(onClose: { showJourney = false })
+                    JourneyView(onClose: { showJourney = false }, onDatesFound: { award(.saveTheDate) })
                         .transition(.opacity)
                 }
 
@@ -135,15 +261,37 @@ struct LandingView: View {
                         .transition(.opacity)
                 }
 
+                if let medal = messageMedal {
+                    newMedalMessage(medal, overJourney: showJourney)
+                }
+
                 #if DEBUG
                 if !showJourney && !showMedals {   // the debug menu stays out of the journey and medal screens
                     VStack {
                         Spacer()
                         HStack(alignment: .bottom) {
-                            cornerButton(label: "Debug menu", action: { showDebug.toggle() }) {
-                                Image(systemName: "ladybug.fill").font(.system(size: 22))
+                            HStack(alignment: .bottom) {
+                                cornerButton(label: "Debug menu", action: { showDebug.toggle() }) {
+                                    Image(systemName: "ladybug.fill").font(.system(size: 22))
+                                }
+                                if showDebug { debugMenu }
                             }
-                            if showDebug { debugMenu }
+                            .background(alignment: .bottomLeading) {
+                                // Open debug area: dark behind the menu, fading out to the right and upwards.
+                                if showDebug {
+                                    LinearGradient(colors: [.black.opacity(0.85), .black.opacity(0.7), .clear],
+                                                   startPoint: .leading, endPoint: .trailing)
+                                        .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
+                                                                     .init(color: .black, location: 0.5)],
+                                                             startPoint: .top, endPoint: .bottom))
+                                        .padding(.top, -220)
+                                        .padding(.trailing, -420)
+                                        .padding(.leading, -120)
+                                        .padding(.bottom, -60)
+                                        .allowsHitTesting(false)
+                                        .transition(.opacity)
+                                }
+                            }
                             Spacer()
                         }
                     }
@@ -156,13 +304,110 @@ struct LandingView: View {
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 30).onEnded { value in
             // Only clearly horizontal swipes count. Swipe right for the next mode (the ship flies right).
-            guard !showJourney, !showMedals, abs(value.translation.width) > abs(value.translation.height) else { return }
+            guard !showJourney, !showMedals, !isTwoFingerBusy,
+                  abs(value.translation.width) > abs(value.translation.height) else { return }
             step(value.translation.width > 0 ? 1 : -1)
         })
+        // Two fingers turn the ship. Simultaneous, so the swipe and the buttons keep working.
+        .simultaneousGesture(
+            RotateGesture(minimumAngleDelta: .degrees(5))
+                .updating($twoFingerAngle) { value, state, _ in
+                    guard !showJourney, !showMedals else { return }
+                    state = value.rotation.degrees
+                    twoFingerClock.touch()
+                }
+                .onEnded { _ in twoFingerClock.touch() }
+        )
+        // Notices every touch, without taking it from the buttons, the swipe or the two-finger turn.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in idleClock.touch() }
+                .onEnded { _ in idleClock.touch() }
+        )
+        .onChange(of: twoFingerAngle) { _, _ in twoFingerClock.touch() }   // also when the system cancels it
+        .onDisappear { messageTask?.cancel() }
         .onAppear {
             results = LandingView.loadResults()
             withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { pulse = true }
         }
+    }
+
+    // MARK: - Two fingers and medals
+
+    /// A two-finger gesture is active, or ended less than 0.4 s ago: swipes, taps and buttons are ignored,
+    /// because the fingers move a long way and one of them can lie on a button.
+    private var isTwoFingerBusy: Bool { twoFingerAngle != nil || twoFingerClock.isRecent }
+
+    /// The ship came out of a black hole. The fifth pass in a row makes the ship on the route gold and gives
+    /// SPAGHETTIFIED; every other pass can only give EVENT HORIZON.
+    private func passedBlackHole() {
+        blackHolePasses += 1
+        if blackHolePasses == EasterEggs.blackHolePasses {
+            EasterEggs.hasGoldShip = true
+            award(.spaghettified)
+        } else {
+            award(.eventHorizon)
+        }
+    }
+
+    /// Gives a secret medal. Only a new medal shows the message.
+    private func award(_ medal: Medal) {
+        guard MedalStore.shared.award(medal) else { return }
+        messageTask?.cancel()
+        messageMedal = medal   // a second new medal replaces the first and starts the time again
+        messageTask = Task { @MainActor in
+            withAnimation(.easeOut(duration: 0.25)) { messageOpacity = 1 }
+            try? await Task.sleep(for: .seconds(0.25 + 2.5))
+            if Task.isCancelled { return }
+            withAnimation(.easeIn(duration: 0.5)) { messageOpacity = 0 }
+            try? await Task.sleep(for: .seconds(0.5))
+            if Task.isCancelled { return }
+            messageMedal = nil
+        }
+    }
+
+    /// Bottom center, 12 points above the safe area: the picture and two lines of text. No box, no touches.
+    private func newMedalMessage(_ medal: Medal, overJourney: Bool) -> some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 10) {
+                if let image = MedalArt.images[medal] {
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 44, height: 44)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("NEW MEDAL")
+                        .font(.system(size: 10, weight: .regular, design: .monospaced))
+                        .tracking(3)
+                        .foregroundStyle(Color(MedalArt.gold))
+                    Text(medal.title)
+                        .font(.system(size: 14, weight: .bold, design: .monospaced))
+                        .tracking(2)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
+            }
+            .padding(.bottom, 12)
+            .opacity(messageOpacity)
+            // On the journey screen there is no free room at the center (text left, list right). The
+            // message sits under the list instead, where the dates leave the space empty.
+            .frame(width: overJourney ? JourneyView.panelWidth : nil)
+            .background(alignment: .bottom) {
+                if overJourney {
+                    // Soft dark gradient, so the text reads over a bright picture.
+                    LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 90)
+                        .opacity(messageOpacity)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: overJourney ? .trailing : .center)
+        }
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("New medal, \(medal.title)")
     }
 
     // MARK: - Route
@@ -170,6 +415,7 @@ struct LandingView: View {
     /// Picks a mode (the ship flies there and the text below changes).
     private func select(_ mode: GameMode, wrap: Int = 0) {
         guard mode != selectedMode else { return }
+        if wrap == 0 { blackHolePasses = 0 }   // a normal move ends the row
         wrapDirection = wrap
         withAnimation(.easeInOut(duration: 0.3)) { selectedMode = mode }
     }
@@ -212,7 +458,15 @@ struct LandingView: View {
     private func modeRoute(routeWidth: CGFloat) -> some View {
         VStack(spacing: 4) {
             ModeRoute(selected: selectedMode, width: routeWidth, neon: neon, wrap: wrapDirection,
-                      onSelect: { select($0) })
+                      twoFingerAngle: twoFingerAngle,
+                      idleClock: idleClock, idleAllowed: !showJourney && !showMedals,
+                      onSelect: { mode in
+                          guard !isTwoFingerBusy else { return }
+                          select(mode)
+                      },
+                      onThroughBlackHole: { passedBlackHole() },
+                      onTurnedAround: { award(.turnAround) },
+                      onTributeFound: { day in award(day.medal) })
             Text(selectedMode.title)
                 .id(selectedMode)
                 .font(.system(size: 15, weight: .bold, design: .monospaced))
@@ -245,7 +499,10 @@ struct LandingView: View {
 
     private func cornerButton<Icon: View>(label: String, action: @escaping () -> Void,
                                           @ViewBuilder icon: () -> Icon) -> some View {
-        Button(action: action) {
+        Button(action: {
+            guard !isTwoFingerBusy else { return }
+            action()
+        }) {
             icon()
                 .foregroundStyle(.white.opacity(0.85))
                 .frame(width: 48, height: 48)
@@ -279,6 +536,17 @@ struct LandingView: View {
             trailMenu
             seedRow
             Button {
+                eggTest.toggle()
+                EasterEggs.isTesting = eggTest
+            } label: {
+                Text("EGG TEST")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(eggTest ? Color.black : .white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(eggTest ? Color.white : Color.white.opacity(0.15))
+            }
+            Button {
                 showResetConfirmation = true
             } label: {
                 Text("RESET SCORE")
@@ -287,6 +555,14 @@ struct LandingView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                     .background(Color.red.opacity(0.6))
+            }
+            Button { unlockAll() } label: {
+                Text("UNLOCK ALL")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color.green.opacity(0.5))
             }
         }
         .confirmationDialog("Are you sure you want to reset highscores?",
@@ -317,6 +593,12 @@ struct LandingView: View {
                 }
             }
         }
+    }
+
+    /// Opens every level for good (RESET SCORE closes them again). Results and medals are left alone.
+    private func unlockAll() {
+        for mode in GameMode.allCases { UserDefaults.standard.set(true, forKey: mode.unlockedKey) }
+        results = LandingView.loadResults()   // the route and the play button read the lock again
     }
 
     private func resetScores() {
@@ -357,6 +639,87 @@ struct LandingView: View {
     #endif
 }
 
+/// The time of the last change of the two-finger gesture. A class, so that writing to it does not draw a view.
+private final class TwoFingerClock {
+    private var last: TimeInterval = -10
+    private let quietTime: TimeInterval = 0.4
+
+    func touch() { last = ProcessInfo.processInfo.systemUptime }
+    /// The gesture changed or ended less than `quietTime` ago.
+    var isRecent: Bool { ProcessInfo.processInfo.systemUptime - last < quietTime }
+}
+
+/// The time of the last touch on the selection screen. A class, so a touch does not draw any view. The ship
+/// sets `onTouch` to wake up.
+private final class IdleClock {
+    private(set) var last: TimeInterval = ProcessInfo.processInfo.systemUptime
+    var onTouch: (() -> Void)?
+
+    func touch() {
+        last = ProcessInfo.processInfo.systemUptime
+        onTouch?()
+    }
+
+    /// The quiet time starts again (a screen closed, the app came back).
+    func reset() { last = ProcessInfo.processInfo.systemUptime }
+}
+
+/// One loop of the ship above its stop: a circle that starts and ends at the place of the ship, the nose along the
+/// way. `direction` is +1 when the ship points right and -1 when it points left.
+private struct LoopEffect: GeometryEffect {
+    var progress: Double
+    var direction: Double
+    private let radius: Double = 9
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let theta = 2 * Double.pi * progress
+        var t = CGAffineTransform(translationX: size.width / 2, y: size.height / 2)
+        t = t.rotated(by: CGFloat(-theta * direction))   // counterclockwise on the screen when pointing right
+        t = t.translatedBy(x: -size.width / 2, y: -size.height / 2)
+        t = t.concatenating(CGAffineTransform(translationX: CGFloat(radius * sin(theta) * direction),
+                                              y: CGFloat(-radius + radius * cos(theta))))
+        return ProjectionTransform(t)
+    }
+}
+
+/// A four-point star.
+private struct FourPointStar: Shape {
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let outer = min(rect.width, rect.height) / 2
+        let inner = outer * 0.35
+        var path = Path()
+        for i in 0..<8 {
+            let angle = CGFloat(i) * .pi / 4 - .pi / 2
+            let r = i % 2 == 0 ? outer : inner
+            let point = CGPoint(x: center.x + r * cos(angle), y: center.y + r * sin(angle))
+            if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// A star that fades out by itself in 1.2 s.
+private struct SparkleView: View {
+    let size: CGFloat
+    let color: Color
+    @State private var opacity = 1.0
+
+    var body: some View {
+        FourPointStar()
+            .fill(color)
+            .frame(width: size, height: size)
+            .opacity(opacity)
+            .onAppear { withAnimation(.easeOut(duration: 1.2)) { opacity = 0 } }
+    }
+}
+
 /// The outline of the selected ship (nose to the right), fitted into the frame it is given.
 private struct ShipOutline: Shape {
     func path(in rect: CGRect) -> Path {
@@ -380,7 +743,19 @@ private struct ModeRoute: View {
     let neon: Color
     /// How the selection changed: 0 = a normal move, +1 / -1 = through the black hole past the last / first stop.
     let wrap: Int
+    /// The angle of the two-finger turn (degrees); nil when no such gesture is active.
+    let twoFingerAngle: Double?
+    /// The time of the last touch on the screen.
+    let idleClock: IdleClock
+    /// False while the journey or the medal screen is open: the ship does not get bored then.
+    let idleAllowed: Bool
     let onSelect: (GameMode) -> Void
+    /// The ship came out of the other black hole.
+    let onThroughBlackHole: () -> Void
+    /// The two-finger turn left the ship pointing the other way (or turned it a full half turn or more).
+    let onTurnedAround: () -> Void
+    /// The text of a day has all the stars of its first line: the player found the tribute.
+    let onTributeFound: (StarDay) -> Void
 
     /// Room left and right of the line, for the tap areas and the black holes at both ends.
     static let edgePadding: CGFloat = 44
@@ -402,13 +777,59 @@ private struct ModeRoute: View {
     @State private var leftKick: CGFloat = 0
     @State private var rightKick: CGFloat = 0
     @State private var flight: Task<Void, Never>?
+    // The two-finger turn
+    @State private var turn: Double = 0            // degrees that the fingers add (0 at rest)
+    @State private var farthestTurn: Double = 0    // the largest abs(turn) in this gesture
+    @State private var isTurning = false
+    @State private var isFlying = false            // from the start of `fly` until its flight is complete
+    @State private var previousAngle: Double = 0   // the last angle of the fingers
+    @State private var facingBeforeTurn: Double = 0
+    /// The ship is gold after the fifth black hole in a row (until the app closes).
+    @State private var isGold = EasterEggs.hasGoldShip
+    private var shipColor: Color { isGold ? Color(MedalArt.gold) : neon }
+    // The bored ship (own state: not `facing`, `spin` or `turn`)
+    @State private var idleAngle: Double = 0          // degrees added while it looks around and sleeps
+    @State private var idleLoop: Double = 0           // 0...1: the loop above its stop
+    @State private var idleLoopDirection: Double = 1
+    @State private var idleFade: Double = 1           // 0.45 while asleep
+    @State private var zRise: CGFloat = 0
+    @State private var zOpacity: Double = 0
+    @State private var isBoredActive = false
+    @State private var idleTask: Task<Void, Never>?
+    // Stars on the five dates (see StarDay)
+    private struct Sparkle: Identifiable {
+        let id = UUID()
+        let x: CGFloat
+        let y: CGFloat
+        let size: CGFloat
+        let isGold: Bool
+    }
+    @State private var sparkles: [Sparkle] = []
+    @State private var sparkleTask: Task<Void, Never>?
+    @State private var starDay: StarDay?              // read when the screen appears and when the app comes back
+    // The text of the day after a trip from ADRIFT to SPRINT
+    @State private var tripReady = false              // the ship started at ADRIFT and went right without a black hole
+    @State private var tribute: Tribute?
+    @State private var tributeTask: Task<Void, Never>?
+    /// The text of 28 August goes this far above the route view: the Canvas needs room there.
+    private static let tributeHeadroom: CGFloat = 30
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
-    init(selected: GameMode, width: CGFloat, neon: Color, wrap: Int, onSelect: @escaping (GameMode) -> Void) {
+    init(selected: GameMode, width: CGFloat, neon: Color, wrap: Int, twoFingerAngle: Double?,
+         idleClock: IdleClock, idleAllowed: Bool, onSelect: @escaping (GameMode) -> Void, onThroughBlackHole: @escaping () -> Void,
+         onTurnedAround: @escaping () -> Void, onTributeFound: @escaping (StarDay) -> Void) {
         self.selected = selected
         self.width = width
         self.neon = neon
         self.wrap = wrap
+        self.twoFingerAngle = twoFingerAngle
+        self.idleClock = idleClock
+        self.idleAllowed = idleAllowed
         self.onSelect = onSelect
+        self.onThroughBlackHole = onThroughBlackHole
+        self.onTurnedAround = onTurnedAround
+        self.onTributeFound = onTributeFound
         _shipX = State(initialValue: Self.edgePadding + Self.fraction(selected) * width)
         _shipY = State(initialValue: 30 - 19)   // lineY - shipHeight
     }
@@ -458,12 +879,20 @@ private struct ModeRoute: View {
             blackHole(at: leftHoleX, kick: leftKick)
             blackHole(at: rightHoleX, kick: rightKick)
 
+            // Stars along the way (on the five dates): no touches, hidden from VoiceOver. Nothing is drawn without stars.
+            ForEach(sparkles) { star in
+                SparkleView(size: star.size, color: star.isGold ? Color(MedalArt.gold) : .white)
+                    .position(x: star.x, y: star.y)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
             ZStack {
                 // Acceleration lines behind the ship (they grow while it dashes).
                 VStack(alignment: .trailing, spacing: 3) {
                     ForEach(0..<3, id: \.self) { i in
                         Capsule()
-                            .fill(neon.opacity(0.8))
+                            .fill(shipColor.opacity(0.8))
                             .frame(width: 22 * streak * (i == 1 ? 1 : 0.6), height: 1)
                     }
                 }
@@ -472,13 +901,24 @@ private struct ModeRoute: View {
                 .opacity(Double(streak))
 
                 ShipOutline()
-                    .stroke(neon, style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
+                    .stroke(shipColor, style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
                     .frame(width: shipSize, height: shipSize)
             }
-            .rotationEffect(.degrees(facing + spin))
+            .rotationEffect(.degrees(facing + spin + turn + idleAngle))
             .scaleEffect(shipScale)
+            .modifier(LoopEffect(progress: idleLoop, direction: idleLoopDirection))
+            .opacity(idleFade)
             .position(x: shipX, y: shipY)
             .accessibilityHidden(true)
+
+            // The "z" of the sleeping ship.
+            Text("z")
+                .font(.system(size: 9, weight: .regular, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.5))
+                .opacity(zOpacity)
+                .position(x: shipX + 7, y: shipY - 10 + zRise)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
             ForEach(GameMode.allCases, id: \.self) { mode in
                 let range = tapRange(of: mode)
@@ -494,8 +934,407 @@ private struct ModeRoute: View {
             }
         }
         .frame(width: width + 2 * Self.edgePadding, height: height)
+        // The text of the day: above everything, no touches, no change to the layout.
+        .overlay(alignment: .topLeading) { tributeLayer }
         .onChange(of: selected) { old, new in fly(from: old, to: new) }
-        .onDisappear { flight?.cancel() }
+        .onChange(of: twoFingerAngle) { old, new in followFingers(from: old, to: new) }
+        .onChange(of: idleAllowed) { _, allowed in
+            if allowed {
+                idleClock.reset()   // a screen closed: the quiet time starts again
+                armIdleTimer()
+            } else {
+                cancelIdle()
+                dismissTribute()   // the journey or the medals open
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                starDay = StarDay.today
+                idleClock.reset()
+                armIdleTimer()
+            } else {
+                cancelIdle()
+                dismissTribute(immediately: true)
+            }
+        }
+        .onAppear {
+            starDay = StarDay.today
+            #if DEBUG
+            EasterEggs.checkFont()
+            #endif
+            idleClock.onTouch = { wake() }
+            idleClock.reset()
+            armIdleTimer()
+        }
+        .onDisappear {
+            flight?.cancel()
+            cancelIdle()
+            sparkleTask?.cancel()
+            dismissTribute(immediately: true)   // a run starts, or the screen goes away
+            idleClock.onTouch = nil
+        }
+    }
+
+    // MARK: - Bored ship
+
+    /// Waits until nobody has touched the screen for the quiet time, then lets the ship get bored one time.
+    private func armIdleTimer() {
+        idleTask?.cancel()
+        idleTask = nil
+        guard idleAllowed, scenePhase == .active, !isFlying, !isTurning else { return }
+        idleTask = Task { @MainActor in
+            let limit = EasterEggs.idleLimit
+            while !Task.isCancelled {
+                let quiet = ProcessInfo.processInfo.systemUptime - idleClock.last
+                if quiet >= limit { break }
+                try? await Task.sleep(for: .seconds(limit - quiet))
+            }
+            guard !Task.isCancelled, !isFlying, !isTurning else { return }
+            await getBored()
+        }
+    }
+
+    /// 1. looks around  2. one small loop  3. sleeps (nose down, faded, a "z" every 2 s).
+    /// "Up" is the other way when the ship points left. With Reduce Motion it only goes to sleep.
+    private func getBored() async {
+        isBoredActive = true
+        let left = pointsLeft(facing)
+        let up: Double = left ? 1 : -1   // SwiftUI angles go clockwise: the nose of a ship that points left rises clockwise
+        if !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.6)) { idleAngle = 25 * up }
+            try? await Task.sleep(for: .seconds(0.6))
+            if Task.isCancelled { return }
+            withAnimation(.easeInOut(duration: 0.8)) { idleAngle = -25 * up }
+            try? await Task.sleep(for: .seconds(0.8))
+            if Task.isCancelled { return }
+            withAnimation(.easeInOut(duration: 0.6)) { idleAngle = 0 }
+            try? await Task.sleep(for: .seconds(0.6))
+            if Task.isCancelled { return }
+
+            idleLoopDirection = left ? -1 : 1
+            withAnimation(.easeInOut(duration: 1)) { idleLoop = 1 }
+            try? await Task.sleep(for: .seconds(1))
+            if Task.isCancelled { return }
+            var immediately = Transaction()
+            immediately.disablesAnimations = true
+            withTransaction(immediately) { idleLoop = 0 }   // the same pose as 1: no jump
+        }
+        withAnimation(.easeInOut(duration: 0.8)) { idleAngle = -20 * up; idleFade = 0.45 }
+        try? await Task.sleep(for: .seconds(0.8))
+        while !Task.isCancelled {
+            var immediately = Transaction()
+            immediately.disablesAnimations = true
+            withTransaction(immediately) { zRise = 0; zOpacity = 1 }
+            try? await Task.sleep(for: .milliseconds(40))
+            if Task.isCancelled { return }
+            withAnimation(.easeOut(duration: 1.9)) { zRise = -18; zOpacity = 0 }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    /// A touch: back to the normal angle, place and color in 0.2 s, and the quiet time starts again.
+    private func wake() {
+        guard isBoredActive else { return }
+        idleTask?.cancel()
+        idleTask = nil
+        isBoredActive = false
+        withAnimation(.easeOut(duration: 0.2)) {
+            idleAngle = 0; idleLoop = 0; idleFade = 1; zOpacity = 0
+        }
+        armIdleTimer()
+    }
+
+    /// A flight, a two-finger turn, a screen that opens, the app in the background: gone at once.
+    private func cancelIdle() {
+        idleTask?.cancel()
+        idleTask = nil
+        guard isBoredActive || idleAngle != 0 || idleLoop != 0 || idleFade != 1 else { return }
+        var immediately = Transaction()
+        immediately.disablesAnimations = true
+        withTransaction(immediately) {
+            idleAngle = 0; idleLoop = 0; idleFade = 1; zOpacity = 0; zRise = 0
+            isBoredActive = false
+        }
+    }
+
+    // MARK: - Stars on the five dates
+
+    private var starsActive: Bool {
+        #if DEBUG
+        return starDay != nil || EasterEggs.isTesting
+        #else
+        return starDay != nil
+        #endif
+    }
+
+    /// The timing of a dash (the same numbers as in `dash`), to know when the ship passes a place.
+    private static let dashCurve = UnitCurve.bezier(startControlPoint: UnitPoint(x: 0.55, y: 0),
+                                                    endControlPoint: UnitPoint(x: 0.9, y: 0.6))
+
+    /// About ten small stars along a dash. Each appears when the ship passes its place, fades in 1.2 s and is removed.
+    private func spawnSparkles(fromX: CGFloat, toX: CGFloat, y: CGFloat, duration: Double) {
+        sparkleTask?.cancel()
+        guard starsActive else { return }
+        let inverse = Self.dashCurve.inverse
+        var plan: [(time: Double, star: Sparkle)] = []
+        for k in 0..<10 {
+            let f = min(1, max(0, (Double(k) + 0.5 + Double.random(in: -0.3...0.3)) / 10))
+            let star = Sparkle(x: fromX + (toX - fromX) * CGFloat(f), y: y + CGFloat.random(in: -5...5),
+                               size: CGFloat.random(in: 3...6), isGold: Bool.random())
+            plan.append((inverse.value(at: f) * duration, star))
+        }
+        plan.sort { $0.time < $1.time }
+        sparkleTask = Task { @MainActor in
+            var added: [UUID] = []
+            var elapsed = 0.0
+            for item in plan {
+                try? await Task.sleep(for: .seconds(max(0, item.time - elapsed)))
+                elapsed = item.time
+                if Task.isCancelled { break }
+                sparkles.append(item.star)
+                added.append(item.star.id)
+            }
+            let ids = added
+            // Removed after they have faded (a new task, so a cancel does not cut the wait).
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.3))
+                sparkles.removeAll { ids.contains($0.id) }
+            }
+        }
+    }
+
+    // MARK: - The text of the day
+
+    /// Everything one text needs. The stars are made one time, when the text starts.
+    private struct Tribute {
+        struct Star {
+            let x: CGFloat
+            let y: CGFloat               // in the route view, at the start of the scroll
+            let radius: CGFloat
+            let opacity: Double
+            let appear: Double           // seconds after the start
+            let line: Int                // 0 = the text, 1 = the second line
+            let isCode: Bool
+        }
+        let stars: [Star]
+        let start: Date
+        let complete: Double             // seconds until everything is there (the circle and the scroll included)
+        let scrolls: Bool                // two lines with the slow scroll
+        let reduceMotion: Bool
+        let circle: (center: CGPoint, halfWidth: CGFloat, halfHeight: CGFloat)?
+        var holding = false              // complete: nothing changes, so no timer
+        var fadeStart: Date?
+        var fadeDuration: Double = 1
+    }
+
+    private static let starWhite = Color(red: 0.95, green: 0.94, blue: 0.96)
+    private static let circleRed = Color(red: 0.90, green: 0.28, blue: 0.30)
+    private static let scrollDistance: CGFloat = 18
+    private static let scrollStart = 3.8        // 0.8 s of stars + 3 s of rest
+    private static let scrollSeconds = 4.5     // end titles: both lines go on up and leave at the top
+    private static let scrollTravel: CGFloat = 72
+    private static let buildSeconds = 0.8
+    private static let circleSeconds = 0.6
+    private static let reduceSeconds = 0.5
+
+    /// The day of the text: the real day, or the next one of the five when testing.
+    private func dayForTribute() -> StarDay? {
+        #if DEBUG
+        if EasterEggs.isTesting { return EasterEggs.nextTestDay() }
+        #endif
+        return starDay
+    }
+
+    private func makeTribute(_ day: StarDay, fromX: CGFloat, toX: CGFloat, dashDuration: Double) -> Tribute {
+        let code = day.code
+        let leftEnd = x(.adrift) - 5
+        let rightEnd = x(.sprint) - (code == nil ? 18 : 24)
+        var lines = [code == nil ? day.text : day.text + "  " + (code ?? "")]
+        if let second = day.secondLine { lines.append(second) }
+        let scrolls = day.secondLine != nil
+        // The slow scroll of the end titles runs even with Reduce Motion on (the player asked for it).
+        let reduced = reduceMotion && !scrolls
+        // One step for the whole text: the distance between two stars.
+        let widest = lines.map(\.count).max() ?? 1
+        let columns = widest * 6 - 1
+        let step = min(scrolls ? 2.0 : 2.5, (rightEnd - leftEnd) / CGFloat(columns))
+        let centerX = (leftEnd + rightEnd) / 2
+        let centerY = lineY - shipHeight
+        let inverse = Self.dashCurve.inverse
+        let codeFirst = day.text.count + 2     // the first character of the code in the first line
+
+        var stars: [Tribute.Star] = []
+        var circle: (center: CGPoint, halfWidth: CGFloat, halfHeight: CGFloat)?
+        for (index, line) in lines.enumerated() {
+            let characters = Array(line)
+            let lineColumns = characters.count * 6 - 1
+            let startX = centerX - CGFloat(lineColumns) * step / 2
+            for (c, character) in characters.enumerated() {
+                guard let rows = StarFont.rows(for: character) else { continue }
+                let isCode = code != nil && index == 0 && c >= codeFirst
+                for (r, row) in rows.enumerated() {
+                    for (k, bit) in row.enumerated() where bit == "1" {
+                        let column = c * 6 + k
+                        let sx = startX + (CGFloat(column) + 0.5) * step
+                        let sy = centerY + (CGFloat(r) - 3) * step + (index == 1 ? Self.scrollDistance : 0)
+                        var appear = 0.0
+                        if !reduced && !(scrolls && index == 1) {
+                            appear = Self.buildSeconds * (Double(column) + 0.5) / Double(lineColumns)
+                            if sx > fromX && toX > fromX {
+                                // Not before the ship has gone past this place.
+                                let passed = inverse.value(at: min(1, Double((sx - fromX) / (toX - fromX))))
+                                appear = max(appear, passed * dashDuration)
+                            }
+                        }
+                        stars.append(Tribute.Star(x: sx, y: sy,
+                                                  radius: step * CGFloat.random(in: 0.36...0.5),
+                                                  opacity: Double.random(in: 0.8...1),
+                                                  appear: appear, line: index, isCode: isCode))
+                    }
+                }
+            }
+            if code != nil && index == 0 {
+                let codeWidth = CGFloat(6 * 6 - 1) * step
+                let codeLeft = startX + CGFloat(codeFirst * 6) * step
+                circle = (CGPoint(x: codeLeft + codeWidth / 2, y: centerY), codeWidth / 2 + 6, 3.5 * step + 4.5)
+            }
+        }
+        let complete: Double
+        if reduced {
+            complete = Self.reduceSeconds
+        } else if scrolls {
+            complete = Self.scrollStart + Self.scrollSeconds   // the lines are gone: nothing rests
+        } else {
+            complete = Self.buildSeconds + (circle == nil ? 0 : Self.circleSeconds)
+        }
+        return Tribute(stars: stars, start: Date(), complete: complete, scrolls: scrolls,
+                       reduceMotion: reduced, circle: circle)
+    }
+
+    /// Shows the text: the stars come on, it rests for 4 seconds and fades out in 1 second.
+    private func startTribute(_ day: StarDay, fromX: CGFloat, toX: CGFloat, dashDuration: Double) {
+        tributeTask?.cancel()
+        let built = makeTribute(day, fromX: fromX, toX: toX, dashDuration: dashDuration)
+        tribute = built
+        AccessibilityNotification.Announcement(day.spoken).post()
+        tributeTask = Task { @MainActor in
+            // The first line is complete: the medal (not if the player has flown away before).
+            let firstLine = built.reduceMotion ? Self.reduceSeconds : Self.buildSeconds
+            try? await Task.sleep(for: .seconds(firstLine))
+            if Task.isCancelled { return }
+            onTributeFound(day)
+            try? await Task.sleep(for: .seconds(max(0, built.complete - firstLine)))
+            if Task.isCancelled { return }
+            if built.scrolls && !built.reduceMotion {
+                tribute = nil   // the end titles have left: nothing to hold
+                return
+            }
+            tribute?.holding = true
+            try? await Task.sleep(for: .seconds(4))
+            if Task.isCancelled { return }
+            tribute?.holding = false
+            tribute?.fadeStart = Date()
+            tribute?.fadeDuration = 1
+            try? await Task.sleep(for: .seconds(1))
+            if Task.isCancelled { return }
+            tribute = nil
+        }
+    }
+
+    /// A new flight, a run, a screen that opens: the text fades out in 0.3 s (or goes at once).
+    private func dismissTribute(immediately: Bool = false) {
+        guard let current = tribute else { return }
+        if immediately {
+            tributeTask?.cancel()
+            tribute = nil
+            return
+        }
+        guard current.fadeStart == nil else { return }   // already on its way out
+        tributeTask?.cancel()
+        tribute?.holding = false
+        tribute?.fadeStart = Date()
+        tribute?.fadeDuration = 0.3
+        tributeTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(0.3))
+            if Task.isCancelled { return }
+            tribute = nil
+        }
+    }
+
+    /// Nothing is drawn, and no timer runs, when there is no text. The timer is paused while the text rests.
+    @ViewBuilder private var tributeLayer: some View {
+        if let tribute {
+            TimelineView(.animation(paused: tribute.holding)) { timeline in
+                Canvas { context, _ in drawTribute(context, tribute, now: timeline.date) }
+            }
+            .frame(width: width + 2 * Self.edgePadding, height: height + Self.tributeHeadroom)
+            .offset(y: -Self.tributeHeadroom)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func drawTribute(_ canvas: GraphicsContext, _ tribute: Tribute, now: Date) {
+        var context = canvas
+        context.translateBy(x: 0, y: Self.tributeHeadroom)   // the Canvas starts 30 points above the route view
+        // While it rests, the picture does not change: the time stops at the end.
+        let t = tribute.holding ? tribute.complete + 0.001 : now.timeIntervalSince(tribute.start)
+        var alpha = 1.0
+        if tribute.reduceMotion { alpha = min(1, t / Self.reduceSeconds) }
+        if let fadeStart = tribute.fadeStart {
+            alpha *= max(0, 1 - now.timeIntervalSince(fadeStart) / tribute.fadeDuration)
+        }
+        guard alpha > 0 else { return }
+
+        // The slow scroll of the two lines, at a constant speed.
+        var scroll: CGFloat = 0
+        if tribute.scrolls {
+            if tribute.reduceMotion {
+                scroll = -Self.scrollDistance
+            } else {
+                let p = min(1, max(0, (t - Self.scrollStart) / Self.scrollSeconds))
+                scroll = -Self.scrollTravel * CGFloat(p)   // a constant speed, like the end titles of a film
+            }
+        }
+
+        func draw(line: Int, in layer: inout GraphicsContext) {
+            for star in tribute.stars where star.line == line && t >= star.appear {
+                let rect = CGRect(x: star.x - star.radius, y: star.y + scroll - star.radius,
+                                  width: star.radius * 2, height: star.radius * 2)
+                let color = star.isCode ? Color(MedalArt.gold) : Self.starWhite
+                // The end titles fade out as they leave at the top.
+                let top = (tribute.scrolls && !tribute.reduceMotion)
+                    ? Double(min(1, max(0, (star.y + scroll + 26) / 30))) : 1
+                layer.fill(Path(ellipseIn: rect), with: .color(color.opacity(star.opacity * alpha * top)))
+            }
+        }
+        draw(line: 0, in: &context)
+        // The second line comes out from behind the route: cut off below the height of the stops.
+        context.drawLayer { layer in
+            layer.clip(to: Path(CGRect(x: 0, y: -Self.tributeHeadroom, width: width + 2 * Self.edgePadding,
+                                       height: Self.tributeHeadroom + lineY - 8.5)))
+            draw(line: 1, in: &layer)
+        }
+
+        // The red circle around the code, drawn by hand.
+        if let circle = tribute.circle {
+            let p = tribute.reduceMotion ? 1 : min(1, max(0, (t - Self.buildSeconds) / Self.circleSeconds))
+            if p > 0 {
+                let sweep = 400 * p
+                let steps = max(2, Int(sweep / 5))
+                var path = Path()
+                for i in 0...steps {
+                    let done = Double(i) / Double(steps)              // 0...1 of what is drawn now
+                    let angle = (-110 + sweep * done) * .pi / 180     // clockwise: y points down
+                    let grow = 0.95 + 0.10 * (sweep * done / 400)     // 0.95 at the start, 1.05 after 400 degrees
+                    let point = CGPoint(x: circle.center.x + circle.halfWidth * grow * cos(angle),
+                                        y: circle.center.y + circle.halfHeight * grow * sin(angle))
+                    if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+                context.stroke(path, with: .color(Self.circleRed.opacity(alpha)),
+                               style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
+            }
+        }
     }
 
     // MARK: - Flight
@@ -504,18 +1343,38 @@ private struct ModeRoute: View {
     /// and, past either end of the route, goes into one black hole and comes out of the other.
     private func fly(from old: GameMode, to new: GameMode) {
         flight?.cancel()
+        isFlying = true
+        cancelIdle()   // a flight ends the boredom at once
+        dismissTribute()   // a new flight removes the text of the day
+        if isTurning {
+            // A flight starts while the fingers turn the ship: no medal, the ship eases to a horizontal direction.
+            isTurning = false
+            let nearest = ((facing + turn) / 180).rounded() * 180
+            withAnimation(.easeOut(duration: 0.2)) { facing = nearest; turn = 0 }
+        }
         let all = GameMode.allCases
         let goesRight = wrap != 0 ? wrap > 0 : (all.firstIndex(of: new) ?? 0) > (all.firstIndex(of: old) ?? 0)
         let wraps = wrap != 0
         let holeY = lineY - shipHeight
         let target = (x: x(new), y: y(forShipAt: new))
+        // The trip from ADRIFT to SPRINT, only to the right and not through a black hole.
+        if !goesRight || wraps {
+            tripReady = false
+        } else if old == .adrift {
+            tripReady = true
+        }
+        let completesTrip = goesRight && !wraps && new == .sprint && tripReady
+        if completesTrip { tripReady = false }
         shipScale = 1
         spin = 0
         streak = 0
         if !wraps { holeShown = 0 }
 
         flight = Task { @MainActor in
-            if facing != (goesRight ? 0 : 180) { await turn(to: goesRight ? 0 : 180) }
+            // `facing` can be any multiple of 180: an odd number of half turns points left.
+            if pointsLeft(facing) == goesRight {
+                await turn(to: pointsLeft(facing) ? facing - 180 : facing + 180)
+            }
             if Task.isCancelled { return }
 
             if wraps {
@@ -537,19 +1396,75 @@ private struct ModeRoute: View {
                     shipX = goesRight ? leftHoleX : rightHoleX
                     spin = goesRight ? -540 : 540
                 }
+                onThroughBlackHole()
+                if EasterEggs.hasGoldShip && !isGold {
+                    // The fifth pass: the ship comes out of the hole in gold.
+                    withTransaction(jump) { isGold = true }
+                }
                 kickHole(left: goesRight)
                 withAnimation(.easeOut(duration: 0.3)) { shipScale = 1; spin = 0 }
                 try? await Task.sleep(for: .seconds(0.15))
                 if Task.isCancelled { return }
             }
+            if completesTrip, let day = dayForTribute() {
+                // Together with the last flight: no star shows before the ship has passed it.
+                startTribute(day, fromX: shipX, toX: target.x, dashDuration: 0.3)
+            }
             await dash(toX: target.x, y: target.y, duration: wraps ? 0.5 : 0.3)
             if Task.isCancelled { return }
             if wraps { withAnimation(.easeIn(duration: 0.3)) { holeShown = 0 } }
+            isFlying = false   // only a flight that was not cancelled gets here
+            armIdleTimer()
+        }
+    }
+
+    // MARK: - Two-finger turn
+
+    /// True when the angle is an odd number of half turns away from "pointing right".
+    private func pointsLeft(_ angle: Double) -> Bool {
+        abs(Int((angle / 180).rounded())) % 2 == 1
+    }
+
+    /// The ship follows the fingers directly (no animation); when they leave, it eases to a horizontal direction.
+    private func followFingers(from old: Double?, to new: Double?) {
+        switch (old, new) {
+        case (nil, let value?):
+            cancelIdle()   // the start of a two-finger turn ends the boredom at once
+            // A flight in progress ignores this gesture until the fingers leave the screen.
+            guard !isFlying else { return }
+            isTurning = true
+            farthestTurn = 0
+            previousAngle = value
+            facingBeforeTurn = facing
+        case (_?, let value?):
+            guard isTurning else { return }
+            var difference = value - previousAngle
+            while difference > 180 { difference -= 360 }     // the angle can jump
+            while difference < -180 { difference += 360 }
+            previousAngle = value
+            var immediately = Transaction()
+            immediately.disablesAnimations = true
+            withTransaction(immediately) {
+                turn += difference
+                farthestTurn = max(farthestTurn, abs(turn))
+            }
+        case (_?, nil):
+            defer { armIdleTimer() }
+            guard isTurning else { return }
+            isTurning = false
+            // The nearest horizontal direction: back to where it pointed, or around to the other side.
+            let target = ((facing + turn) / 180).rounded() * 180
+            let wasLeft = pointsLeft(facingBeforeTurn)
+            withAnimation(.spring(duration: 0.35, bounce: 0.3)) { facing = target; turn = 0 }
+            if pointsLeft(target) != wasLeft || farthestTurn >= 180 { onTurnedAround() }
+        case (nil, nil):
+            break
         }
     }
 
     /// An accelerating dash with the acceleration lines out behind the ship.
     private func dash(toX: CGFloat, y: CGFloat, duration: Double) async {
+        spawnSparkles(fromX: shipX, toX: toX, y: y, duration: duration)
         withAnimation(.easeOut(duration: 0.1)) { streak = 1 }
         withAnimation(.timingCurve(0.55, 0, 0.9, 0.6, duration: duration)) { shipX = toX; shipY = y }
         try? await Task.sleep(for: .seconds(duration))
@@ -710,6 +1625,8 @@ private struct JourneyStop {
     var summary: String? = nil
     /// Label / value pairs shown under the summary.
     var facts: [(String, String)] = []
+    /// Only for THE DATES (the hidden list): the date as the list shows it.
+    var date: String? = nil
 }
 
 /// The distance of a place, taken from `journeyPlaces` by its name, so the journey screen and a run
@@ -726,9 +1643,68 @@ private func placeLightYears(_ name: String) -> Double {
 /// The list is on the left; the selected stop shows its picture and information on the right.
 private struct JourneyView: View {
     let onClose: () -> Void
+    /// THE DATES were opened (called every time, so an old player gets the medal too).
+    let onDatesFound: () -> Void
 
     private let neon = Color(red: 0.2, green: 0.9, blue: 1.0)
     @State private var selected = 0
+    /// The selected date in THE DATES: today's date if it is one of the five, else the first.
+    @State private var selectedDate = JourneyView.todaysDateIndex()
+
+    private static func todaysDateIndex() -> Int {
+        switch StarDay.today {
+        case .laika: 0
+        case .gagarin: 1
+        case .apollo11: 2
+        case .wowSignal: 3
+        case .laserDog: 4
+        case nil: 0
+        }
+    }
+
+    /// The hidden list THE DATES. `lightYears` is not used here.
+    private let dates: [JourneyStop] = [
+        JourneyStop(
+            name: "LAIKA", lightYears: 0, image: "laika",
+            summary: "A stray dog from the streets of Moscow became the first animal to orbit the Earth. There was no way to bring "
+                + "her home. Only in 2002 did the world learn that she died from the heat a few hours after launch.",
+            facts: [("DATE", "3 NOVEMBER 1957"), ("CRAFT", "SPUTNIK 2"), ("AGE", "ABOUT 3 YEARS"),
+                    ("WEIGHT", "ABOUT 5 KG"), ("NAME", "FROM THE RUSSIAN WORD FOR BARK"),
+                    ("NOTE", "THE CRAFT BURNED UP IN APRIL 1958")],
+            date: "3 NOVEMBER, 1957"),
+        JourneyStop(
+            name: "YURI GAGARIN", lightYears: 0, image: "yuriGagarin",
+            summary: "The first human in space. He flew once around the Earth and was back on the ground 108 minutes after launch. "
+                + "He left the capsule 7 km above the ground and landed with his own parachute. The Soviet Union kept that part secret "
+                + "for ten years.",
+            facts: [("DATE", "12 APRIL 1961"), ("CRAFT", "VOSTOK 1"), ("FLIGHT", "108 MINUTES"), ("ORBITS", "ONE"),
+                    ("HIGHEST", "327 KM"), ("SPEED", "27,400 KM/H"), ("AT LAUNCH", "\"POYEKHALI!\" (LET'S GO!)")],
+            date: "12 APRIL, 1961"),
+        JourneyStop(
+            name: "APOLLO 11", lightYears: 0, image: "apollo11",
+            summary: "The first humans on the Moon. Neil Armstrong and Buzz Aldrin landed in the Sea of Tranquility, while Michael "
+                + "Collins circled the Moon alone. About 650 million people watched the first step on television.",
+            facts: [("DATE", "20 JULY 1969"), ("LANDER", "EAGLE"), ("STAY", "21 HOURS 36 MINUTES"),
+                    ("MOONWALK", "2 HOURS 31 MINUTES"), ("BACK HOME", "24 JULY 1969"),
+                    ("FIRST STEP", "\"ONE SMALL STEP FOR A MAN, ONE GIANT LEAP FOR MANKIND\"")],
+            date: "20 JULY, 1969"),
+        JourneyStop(
+            name: "THE WOW! SIGNAL", lightYears: 0, image: "theWOW",
+            summary: "A radio telescope in Ohio picked up a strong signal from space for 72 seconds. A few days later, the "
+                + "astronomer Jerry Ehman saw it on the printout, circled it and wrote \"Wow!\" next to it. It was never heard again, and "
+                + "nobody knows for sure what it was.",
+            facts: [("DATE", "15 AUGUST 1977"), ("TELESCOPE", "BIG EAR, OHIO"), ("LENGTH", "72 SECONDS"),
+                    ("FREQUENCY", "ABOUT 1420 MHZ"), ("DIRECTION", "SAGITTARIUS"), ("CODE", "6EQUJ5"),
+                    ("NOTE", "THE CODE SHOWS HOW STRONG THE SIGNAL WAS, NOT A MESSAGE")],
+            date: "15 AUGUST, 1977"),
+        JourneyStop(
+            name: "ALONE", lightYears: 0, image: "aloneByLaserDog",
+            summary: "Laser Dog, a team of two people in Leeds, released the game ALONE. It started as a project of one night and "
+                + "grew into a fast flight through caves and falling rocks. A Lone Odyssey is a tribute to that game.",
+            facts: [("DATE", "28 AUGUST 2014"), ("TEAM", "ROB ALLISON AND SIMON RENSHAW"), ("PLACE", "LEEDS, UK"),
+                    ("BUILT IN", "ABOUT 5 MONTHS"), ("NOTE", "THE FIRST VERSION IS HIDDEN IN THE GAME AS AN EASTER EGG")],
+            date: "28 AUGUST, 2014")
+    ]
 
     /// Nearest first, with the rough distance from home in light-years. More information comes later.
     private let stops: [JourneyStop] = [
@@ -880,10 +1856,17 @@ private struct JourneyView: View {
     /// Progress per level, read when the screen opens (never while playing).
     @State private var progress = JourneyView.loadProgress()
     private let listWidth: CGFloat = 240
+    /// The width of the list panel at the right (list + its padding).
+    static let panelWidth: CGFloat = 300
 
     /// Top safe area, so the text can line up with the buttons (they respect it, the picture does not).
     @State private var topInset: CGFloat = 0
     @State private var leadingInset: CGFloat = 0
+    /// The picture that is shown full screen after a double tap (nil = none).
+    @State private var fullImage: UIImage?
+
+    /// The star or date that the screen shows now.
+    private var currentStop: JourneyStop { showDates ? dates[selectedDate] : stops[selected] }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -896,8 +1879,14 @@ private struct JourneyView: View {
             }
 
             // The picture and the text use the whole screen; the buttons lie on top of them.
-            detail(of: stops[selected])
+            detail(of: currentStop)
                 .ignoresSafeArea()
+                // Double tap: the picture full screen (stars and dates).
+                .onTapGesture(count: 2) {
+                    if let name = currentStop.image, let image = picture(name) {
+                        withAnimation(.easeOut(duration: 0.2)) { fullImage = image }
+                    }
+                }
                 // Swipe left for the next star, right for the previous one.
                 .gesture(DragGesture(minimumDistance: 30).onEnded { value in
                     guard abs(value.translation.width) > abs(value.translation.height) else { return }
@@ -910,12 +1899,12 @@ private struct JourneyView: View {
                     Spacer()
                     VStack(alignment: .leading, spacing: 8) {
                         // The header is level with the buttons; the list button is to its right.
-                        Text("THE JOURNEY")
-                            .font(.system(size: 14, weight: .bold, design: .monospaced))
-                            .tracking(4)
-                            .foregroundStyle(.white)
-                            .frame(height: 44, alignment: .center)
-                        list
+                        journeyHeader
+                        if showDates {
+                            datesList.transition(.opacity)
+                        } else {
+                            list.transition(.opacity)
+                        }
                     }
                         .padding(.top, topInset + 12)
                         .padding(.leading, 40)
@@ -936,7 +1925,7 @@ private struct JourneyView: View {
 
             // Close at the top left, the list button at the top right.
             HStack(alignment: .top) {
-                menuButton("xmark", label: "Close", action: onClose)
+                menuButton("xmark", label: "Close", action: { flushDatesFound(); onClose() })
                 Spacer()
                 menuButton(listOpen ? "chevron.right" : "list.bullet",
                            label: listOpen ? "Hide list" : "Show list") {
@@ -945,13 +1934,36 @@ private struct JourneyView: View {
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
+
+            // The picture full screen, whole (not cut off). A tap closes it.
+            if let fullImage {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    Image(uiImage: fullImage)
+                        .resizable()
+                        .scaledToFit()
+                        .ignoresSafeArea()
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { self.fullImage = nil } }
+                .transition(.opacity)
+                .accessibilityLabel("Picture. Tap to close.")
+                .accessibilityAddTraits(.isButton)
+            }
         }
         // Take every touch on this screen, so none reaches the game scene behind it.
         .contentShape(Rectangle())
         .onTapGesture {}
+        .onDisappear { flushDatesFound() }
     }
 
     private func step(_ direction: Int) {
+        if showDates {
+            let next = selectedDate + direction
+            guard dates.indices.contains(next) else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { selectedDate = next }
+            return
+        }
         let next = selected + direction
         guard stops.indices.contains(next) else { return }
         withAnimation(.easeInOut(duration: 0.25)) { selected = next }
@@ -1020,6 +2032,104 @@ private struct JourneyView: View {
             if let below { draw(below, from: size.height / 2 + dotGap, to: size.height) }
         }
         .frame(width: 9)
+    }
+
+    // MARK: - Easter egg: the dates
+
+    /// "THE JOURNEY". Swipe left on it and the letters scramble into "THE DATES" and the list turns into
+    /// the dates; swipe right to go back.
+    @State private var showDates = false
+    @State private var headerText = "THE JOURNEY"
+    @State private var headerTask: Task<Void, Never>?
+
+    private var journeyHeader: some View {
+        Text(headerText)
+            .font(.system(size: 14, weight: .bold, design: .monospaced))
+            .tracking(4)
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44, alignment: .leading)
+            .offset(x: -24)   // a bit more margin to the list button on the right
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 20).onEnded { value in
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                if value.translation.width < -30 { setDates(true) }
+                if value.translation.width > 30 { setDates(false) }
+            })
+    }
+
+    private func setDates(_ on: Bool) {
+        guard on != showDates else { return }
+        if !on { flushDatesFound() }   // back before the text was done: the medal is not lost
+        withAnimation(.easeInOut(duration: 0.4)) { showDates = on }
+        scramble(to: on ? EasterEggs.datesTitle : "THE JOURNEY")
+        if on {
+            datesFoundPending = true
+            datesFoundTask?.cancel()
+            datesFoundTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(0.7))   // the header text is complete
+                if Task.isCancelled { return }
+                flushDatesFound()
+            }
+        }
+    }
+
+    @State private var datesFoundPending = false
+    @State private var datesFoundTask: Task<Void, Never>?
+
+    /// Reports THE DATES at once, if that is still to do.
+    private func flushDatesFound() {
+        datesFoundTask?.cancel()
+        guard datesFoundPending else { return }
+        datesFoundPending = false
+        onDatesFound()
+    }
+
+    /// Turns the header text into `target`: the letters flip through random ones and settle one by one.
+    private func scramble(to target: String) {
+        headerTask?.cancel()
+        let from = Array(headerText)
+        let to = Array(target)
+        let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        let frames = 18
+        headerTask = Task { @MainActor in
+            for frame in 1...frames {
+                // Each position settles at its own frame, from left to right.
+                let length = from.count + (to.count - from.count) * frame / frames
+                var text = ""
+                for i in 0..<length {
+                    let settled = frame * max(to.count, 1) / frames > i
+                    if settled, i < to.count { text.append(to[i]) }
+                    else if i < to.count, to[i] == " " { text.append(" ") }
+                    else { text.append(letters.randomElement() ?? "X") }
+                }
+                headerText = text
+                try? await Task.sleep(for: .milliseconds(35))
+                if Task.isCancelled { return }
+            }
+            headerText = target
+        }
+    }
+
+    private var datesList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(dates.enumerated()), id: \.offset) { index, stop in
+                Button { withAnimation(.easeInOut(duration: 0.25)) { selectedDate = index } } label: {
+                    Text(stop.date ?? "")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .tracking(2)
+                        .foregroundStyle(index == selectedDate ? neon : .white)
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(stop.date ?? ""), \(stop.name)")
+                .accessibilityAddTraits(index == selectedDate ? .isSelected : [])
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var list: some View {
@@ -1127,6 +2237,7 @@ private struct JourneyView: View {
                     Text(fact.1)
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)   // a long value goes to more lines
                 }
             }
         }

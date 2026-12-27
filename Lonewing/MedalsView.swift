@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// The medal screen: all medals in five sections. A medal that is not earned is dimmed and colorless, but its
-/// title and rule always show, so the player knows the goal. The level medals show how far the player has come
-/// in a level as a gold arc around the picture.
+/// The medal screen: all medals in sections (places, levels, modes, flight, logbook, secrets). A medal that is not
+/// earned is dimmed and colorless, but its title and rule show, so the player knows the goal. The exception is a
+/// secret medal: until it is earned it shows a neutral picture, "???" and a hint. The level medals show how far
+/// the player has come in a level as a gold arc around the picture.
 struct MedalsView: View {
     let onClose: () -> Void
 
@@ -113,18 +114,23 @@ struct MedalsView: View {
 
     private func cell(_ medal: Medal) -> some View {
         let isEarned = earned.contains(medal)
+        // A secret that is not earned shows "???" and its hint, not the real title and rule.
+        let isHidden = medal.group == .secrets && !isEarned
+        let title = isHidden ? "???" : medal.title
+        let rule = isHidden ? (medal.hint ?? "") : medal.rule
         return VStack(spacing: 5) {
             picture(medal, isEarned: isEarned)
-            Text(medal.title)
+                .accessibilityHidden(isHidden)   // VoiceOver reads only "???" and the hint
+            Text(title)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                 .tracking(1)
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)   // LIGHT-YEARS FROM HOME gets smaller, on one line
                 .opacity(isEarned ? 1 : 0.6)
-            Text(medal.rule)
+            Text(rule)
                 .font(.system(size: 9, weight: .regular, design: .monospaced))
-                .foregroundStyle(medal.ruleIsDistance ? gold : .white.opacity(0.75))
+                .foregroundStyle(medal.ruleIsDistance && !isHidden ? gold : .white.opacity(0.75))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .opacity(isEarned ? 1 : 0.6)
@@ -160,9 +166,10 @@ struct MedalsView: View {
     private func picture(_ medal: Medal, isEarned: Bool) -> some View {
         // A level medal is colorless only when nothing of the level was flown yet; the others when not earned.
         let best = medal.level.map { bests[$0, default: 0] } ?? 0
-        let dimmed = medal.level != nil ? best == 0 : !isEarned
+        let isHidden = medal.group == .secrets && !isEarned
+        let dimmed = isHidden ? false : (medal.level != nil ? best == 0 : !isEarned)
         return ZStack {
-            if let image = MedalArt.images[medal] {
+            if let image = isHidden ? MedalArt.secret : MedalArt.images[medal] {
                 Image(uiImage: image)
                     .resizable()
                     .interpolation(.high)

@@ -634,6 +634,11 @@ final class GameScene: SKScene {
     private var rockHits = 0                            // calls of hitObstacle
     private var closeCalls = 0                          // rocks passed at a very short distance
     private var shieldWasEmpty = false                  // the shield went to 0 in this run
+    // Easter eggs (see EasterEggs.swift)
+    private let goldenRecord = SKSpriteNode()           // the golden record, drawn one time in setUp
+    private var recordLaunchTime: CGFloat?              // run time at which it comes in; nil = no record this run
+    private var recordIsOut = false
+    private var isAnswerRun = false                     // this crash shows THE ANSWER on the result screen
     private var missilesEvaded = 0                      // EVASION: missiles that left the screen without a hit
     private var emptyShieldLightYears = 0.0             // LAST LIGHT: LY flown with shieldPoints at 0
     private var medalLightYears = 0.0                   // LY at the last frame, for the difference
@@ -670,6 +675,7 @@ final class GameScene: SKScene {
     private let aboutBackground = SKSpriteNode(color: .black, size: .zero)
     private let aboutTitle = SKLabelNode()
     private let aboutBody = SKLabelNode()
+    private let aboutTribute = SKLabelNode()
     private let aboutCloseBox = SKShapeNode()
     private var isAboutOpen = false
 
@@ -835,10 +841,12 @@ final class GameScene: SKScene {
         hullSplit.zPosition = 0.5
         ship.addChild(hullSplit)
         buildWindow()
+        buildCracks()
+        buildLiquid()
 
         // Shield: a soft, pale hexagon with a faint fill, on top of the ship.
         shield.strokeColor = UIColor(white: 1, alpha: 0.55)
-        shield.fillColor = UIColor(white: 1, alpha: 0.12)
+        shield.fillColor = .clear   // the inside is the liquid (see buildLiquid)
         shield.lineWidth = 2
         shield.lineJoin = .round
         shield.zPosition = 1
@@ -919,6 +927,8 @@ final class GameScene: SKScene {
         medalMoment.alpha = 0
         medalMoment.isHidden = true
         cam.addChild(medalMoment)
+
+        buildGoldenRecord()
 
         #if DEBUG
         versusInfoLabel.fontSize = 10
@@ -1025,11 +1035,23 @@ final class GameScene: SKScene {
         shieldHUDFrame.isHidden = dead
         shieldHUDDead.isHidden = !dead
         // The bubble around the ship fades as the shield gets weaker.
-        shield.isHidden = shieldPoints == 0
-        shield.alpha = shieldPoints >= maxShield ? 1 : 0.55
+        // With no points left (but not in One life) only a thin, faint membrane is left: it holds the
+        // liquid while it fills up again.
+        let membrane = shieldPoints == 0 && mode != .oneLife
+        shield.isHidden = shieldPoints == 0 && !membrane
+        shield.lineWidth = membrane ? 1 : 2
+        shield.alpha = membrane ? 0.4 : (shieldPoints >= maxShield ? 1 : 0.55)
+        liquidCrop.isHidden = mode == .oneLife
+        liquidCrop.alpha = membrane ? 1 : shield.alpha
+
+        // Cracks in the hull: some after one lost point, more after two (never in One life).
+        let damage = mode == .oneLife ? 0 : min(2, maxShield - shieldPoints)
+        crackMinor.isHidden = damage < 1
+        crackMore.isHidden = damage < 2
 
         // At one point left, the bubble and the remaining HUD block blink as a warning.
         shield.removeAction(forKey: "blink")
+        liquidCrop.removeAction(forKey: "blink")
         shieldHUD.removeAction(forKey: "blink")
         shieldHUD.alpha = 1
         if shieldPoints == 1 && !dead {
@@ -1038,13 +1060,20 @@ final class GameScene: SKScene {
                 SKAction.fadeAlpha(to: 1, duration: 0.25)
             ]))
             shield.run(blink, withKey: "blink")
+            liquidCrop.run(blink, withKey: "blink")
             shieldHUD.run(blink, withKey: "blink")
         }
 
-        // With no shield left (not in One life, which never has one): the HUD frame blinks
+        // With no shield left (not in One life, which never has one): the ship, the HUD frame blink
         // and the phone keeps pulsing until the shield is back or the run ends.
         removeAction(forKey: "noShieldHaptic")
+        ship.removeAction(forKey: "noShieldBlink")
+        ship.alpha = 1
         if shieldPoints == 0 && !dead && mode != .oneLife {
+            ship.run(.repeatForever(.sequence([
+                .fadeAlpha(to: 0.3, duration: 0.2),
+                .fadeAlpha(to: 1, duration: 0.2)
+            ])), withKey: "noShieldBlink")
             let blink = SKAction.repeatForever(SKAction.sequence([
                 SKAction.fadeAlpha(to: 0.15, duration: 0.2),
                 SKAction.fadeAlpha(to: 1, duration: 0.2)
@@ -1062,7 +1091,9 @@ final class GameScene: SKScene {
     private func resetShield() {
         shieldPoints = mode == .oneLife ? 0 : maxShield   // One life: no shield at all
         shieldRegenTimer = 0
+        shieldLevel = shieldTargetLevel()   // the liquid starts full at once
         updateShieldDisplay()
+        drawLiquid()
     }
 
     /// Called when the ship hits a rock: the rock breaks and the shield takes the damage.
@@ -1380,6 +1411,14 @@ final class GameScene: SKScene {
         let shieldMargin: CGFloat = 4
         let shieldPath = selected.shieldPath(margin: shieldMargin)
         shield.path = shieldPath
+        // The liquid fills the shape of the shield.
+        shieldBounds = shieldPath.boundingBoxOfPath
+        let liquidMask = SKShapeNode(path: shieldPath)
+        liquidMask.fillColor = .white
+        liquidMask.strokeColor = .clear
+        liquidCrop.maskNode = liquidMask
+        updateCracks(for: selected)
+        drawLiquid()
 
         // The trail starts a little behind the back of the shield, leaving a gap.
         let trailGap: CGFloat = 8
@@ -1389,6 +1428,135 @@ final class GameScene: SKScene {
         flame.position = trail.position
         mixedTrail.position = trail.position
         applyTrailStyle()
+    }
+
+    // MARK: - Hull cracks
+
+    /// Cracks on the hull show how much shield is gone: a few after one lost point, more after two.
+    /// Clipped to the hull outline, so they never stick out past the edge.
+    private let crackCrop = SKCropNode()
+    private let crackMinor = SKShapeNode()
+    private let crackMore = SKShapeNode()
+
+    private func buildCracks() {
+        crackCrop.zPosition = 0.8
+        ship.addChild(crackCrop)
+        for crack in [crackMinor, crackMore] {
+            crack.strokeColor = UIColor(white: 0.05, alpha: 0.9)
+            crack.lineWidth = 0.9
+            crack.lineCap = .round
+            crack.lineJoin = .round
+            crack.isHidden = true
+            crackCrop.addChild(crack)
+        }
+    }
+
+    /// Draws the cracks for the selected ship (the points are parts of the hull's width and height).
+    private func updateCracks(for selected: Ship) {
+        let outline = selected.path(scale: 1)
+        let b = outline.boundingBoxOfPath
+        func point(_ fx: CGFloat, _ fy: CGFloat) -> CGPoint {
+            CGPoint(x: b.minX + fx * b.width, y: b.minY + fy * b.height)
+        }
+        let mask = SKShapeNode(path: outline)
+        mask.fillColor = .white
+        mask.strokeColor = .clear
+        crackCrop.maskNode = mask
+
+        let minor = CGMutablePath()
+        minor.move(to: point(0.34, 1.05))
+        minor.addLine(to: point(0.40, 0.74))
+        minor.addLine(to: point(0.35, 0.56))
+        minor.addLine(to: point(0.46, 0.40))
+        crackMinor.path = minor
+
+        let more = CGMutablePath()
+        more.move(to: point(0.62, -0.05))
+        more.addLine(to: point(0.56, 0.24))
+        more.addLine(to: point(0.67, 0.42))
+        more.addLine(to: point(0.60, 0.58))
+        more.move(to: point(0.46, 0.40))
+        more.addLine(to: point(0.30, 0.30))
+        more.move(to: point(0.40, 0.74))
+        more.addLine(to: point(0.58, 0.84))
+        more.move(to: point(0.67, 0.42))
+        more.addLine(to: point(0.82, 0.36))
+        crackMore.path = more
+    }
+
+    // MARK: - Shield liquid
+
+    /// The inside of the shield is a liquid that fills up as the shield comes back: its level follows the
+    /// shield points plus the progress towards the next one, so it is full exactly when the point is back.
+    private let liquidCrop = SKCropNode()
+    private let liquid = SKShapeNode()
+    private var shieldBounds = CGRect(x: -12, y: -10, width: 24, height: 20)
+    private var shieldLevel: CGFloat = 1        // 0...1: how full the shield is (shown)
+    private var liquidWave: CGFloat = 0
+    private var liquidDrawnFull = false
+
+    private func buildLiquid() {
+        liquidCrop.zPosition = 0.9
+        liquid.fillColor = UIColor(white: 0.25, alpha: 0.4)   // dark grey, 60% transparent
+        liquid.strokeColor = UIColor(white: 0.9, alpha: 0.45)
+        liquid.lineWidth = 1
+        liquidCrop.addChild(liquid)
+        ship.addChild(liquidCrop)
+    }
+
+    /// How full the shield should be: the points plus the way to the next one.
+    /// Even with no points left a thin membrane holds the shield's shape, so the liquid starts filling at once.
+    private func shieldTargetLevel() -> CGFloat {
+        guard mode != .oneLife else { return 0 }
+        var points = CGFloat(shieldPoints)
+        if shieldPoints < maxShield, let interval = tuning.shieldRegen, interval > 0 {
+            points += min(1, shieldRegenTimer / interval)
+        }
+        return min(1, points / CGFloat(maxShield))
+    }
+
+    /// Moves the shown level to the real one (a hit drops it quickly, the refill follows the timer exactly).
+    private func updateShieldLiquid(dt: CGFloat) {
+        let target = shieldTargetLevel()
+        if target < shieldLevel {
+            shieldLevel += (target - shieldLevel) * min(1, dt * 10)
+            if shieldLevel - target < 0.002 { shieldLevel = target }
+        } else {
+            // A new shield point makes the level jump up: the liquid rises to it (quickly) instead of snapping.
+            shieldLevel = min(target, shieldLevel + dt * 1.5)
+        }
+        if shieldLevel >= 0.999 {
+            if !liquidDrawnFull { drawLiquid() }   // full: a still, flat fill
+            return
+        }
+        liquidWave += dt * 6
+        drawLiquid()
+    }
+
+    /// Draws the liquid up to the current level, with a gently moving surface.
+    private func drawLiquid() {
+        let b = shieldBounds
+        liquidDrawnFull = shieldLevel >= 0.999
+        liquid.isHidden = shieldLevel <= 0.001
+        guard !liquid.isHidden else { return }
+        let left = b.minX - 6, right = b.maxX + 6, bottom = b.minY - 6
+        let path = CGMutablePath()
+        if liquidDrawnFull {
+            path.addRect(CGRect(x: left, y: bottom, width: right - left, height: b.maxY + 6 - bottom))
+        } else {
+            let surface = b.minY + shieldLevel * b.height
+            let steps = 16
+            path.move(to: CGPoint(x: left, y: bottom))
+            for i in 0...steps {
+                let x = left + (right - left) * CGFloat(i) / CGFloat(steps)
+                let y = surface + 1.1 * sin(x * 0.55 + liquidWave)
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
+            path.addLine(to: CGPoint(x: right, y: bottom))
+            path.closeSubpath()
+        }
+        liquid.path = path
+        // The stroke would also run along the sides and the bottom, which are outside the shield shape.
     }
 
     // MARK: - Hull split
@@ -1602,6 +1770,11 @@ final class GameScene: SKScene {
         aboutBody.horizontalAlignmentMode = .center
         aboutPanel.addChild(aboutBody)
 
+        aboutTribute.verticalAlignmentMode = .center
+        aboutTribute.horizontalAlignmentMode = .center
+        aboutTribute.alpha = 0.6
+        aboutPanel.addChild(aboutTribute)
+
         aboutCloseBox.strokeColor = .white
         aboutCloseBox.fillColor = .clear
         aboutCloseBox.lineWidth = 2
@@ -1621,12 +1794,23 @@ final class GameScene: SKScene {
         aboutTitle.position = CGPoint(x: 0, y: size.height * 0.3)
 
         aboutBody.preferredMaxLayoutWidth = size.width * 0.7
-        aboutBody.attributedText = aboutText.isEmpty ? nil : NSAttributedString(string: aboutText, attributes: [
+        // Secret: after TURN AROUND the third line tells that there is one way.
+        var text = aboutText
+        if MedalStore.shared.has(.turnAround) {
+            text = text.replacingOccurrences(of: "THERE IS NO WAY TO TURN AROUND.",
+                                             with: "THERE IS ONE WAY TO TURN AROUND.")
+        }
+        aboutBody.attributedText = text.isEmpty ? nil : NSAttributedString(string: text, attributes: [
             .font: UIFont.systemFont(ofSize: 14, weight: .regular),
             .foregroundColor: UIColor.white,
             .paragraphStyle: { let s = NSMutableParagraphStyle(); s.alignment = .center; s.lineSpacing = 4; return s }()
         ])
         aboutBody.position = CGPoint(x: 0, y: size.height * 0.18)
+
+        // A tribute near the bottom of the screen, small and quiet.
+        aboutTribute.attributedText = spaced("A TRIBUTE TO “ALONE” BY LASER DOG", size: 10, weight: .regular)
+        aboutTribute.position = CGPoint(x: 0, y: -size.height * 0.34)
+        fit(aboutTribute, toWidth: size.width * 0.9)
 
         let inset = max(24, safeInset(.left) + 8)
         aboutCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
@@ -2304,6 +2488,8 @@ final class GameScene: SKScene {
         gameOverPanel.isHidden = true
         hidePlaceNameNow()
         clearMedalMoments()
+        hideGoldenRecord()
+        recordLaunchTime = nil
         newMedals.removeAll()
         updateHUD()
         MusicPlayer.shared.stopThrusters()
@@ -2340,6 +2526,8 @@ final class GameScene: SKScene {
         rockHits = 0
         closeCalls = 0
         shieldWasEmpty = false
+        isAnswerRun = false
+        prepareGoldenRecord()
         missilesEvaded = 0
         emptyShieldLightYears = 0
         medalLightYears = 0
@@ -2732,6 +2920,9 @@ final class GameScene: SKScene {
             }
         }
         logRun(meters: score)
+        // THE ANSWER: the result screen shows 42 LY.
+        isAnswerRun = !isVersusRun && EasterEggs.isTheAnswer(lightYears: lightYears(Double(score), mode))
+        if isAnswerRun { awardMedal(.theAnswer, showMoment: false) }
         updateHUD()
 
         run(SKAction.sequence([
@@ -2912,6 +3103,88 @@ final class GameScene: SKScene {
         ]))
     }
 
+    // MARK: - Easter eggs
+
+    /// Draws the golden record one time: a flat gold disc, two thin darker rings, a small dark hole and three short
+    /// dark lines on one side (so that the turning can be seen). Drawn large, then made one texture.
+    private func buildGoldenRecord() {
+        let scale: CGFloat = 4
+        let radius = EasterEggs.recordDiameter / 2 * scale
+        let gold = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
+        let dark = UIColor(red: 0.45, green: 0.32, blue: 0.04, alpha: 1)
+        let art = SKNode()
+        func circle(_ r: CGFloat, fill: UIColor?, stroke: UIColor?, width: CGFloat = 0) {
+            let node = SKShapeNode(circleOfRadius: r)
+            node.fillColor = fill ?? .clear
+            node.strokeColor = stroke ?? .clear
+            node.lineWidth = width
+            art.addChild(node)
+        }
+        circle(radius, fill: gold, stroke: nil)
+        circle(radius * 0.8, fill: nil, stroke: dark, width: scale * 0.5)
+        circle(radius * 0.52, fill: nil, stroke: dark, width: scale * 0.5)
+        circle(radius * 0.1, fill: dark, stroke: nil)
+        let lines = CGMutablePath()
+        for degrees in [-16.0, 0.0, 16.0] {   // on the left side
+            let angle = CGFloat(degrees) * .pi / 180
+            lines.move(to: CGPoint(x: -cos(angle) * radius * 0.28, y: sin(angle) * radius * 0.28))
+            lines.addLine(to: CGPoint(x: -cos(angle) * radius * 0.46, y: sin(angle) * radius * 0.46))
+        }
+        let marks = SKShapeNode(path: lines)
+        marks.strokeColor = dark
+        marks.lineWidth = scale * 0.6
+        marks.lineCap = .round
+        art.addChild(marks)
+
+        if let texture = view?.texture(from: art) {
+            goldenRecord.texture = texture
+            goldenRecord.size = CGSize(width: EasterEggs.recordDiameter, height: EasterEggs.recordDiameter)
+        } else {
+            art.setScale(1 / scale)   // no view: use the nodes themselves
+            goldenRecord.addChild(art)
+            goldenRecord.size = CGSize(width: EasterEggs.recordDiameter, height: EasterEggs.recordDiameter)
+        }
+        goldenRecord.alpha = EasterEggs.recordAlpha
+        goldenRecord.zPosition = EasterEggs.recordZ
+        goldenRecord.isHidden = true
+        addChild(goldenRecord)
+    }
+
+    /// At the start of a run: 1 in 40 gets a golden record, at a random time. Never in Blackout, Eclipse or a
+    /// seeded run. System random numbers (not the numbers of the Versus course).
+    private func prepareGoldenRecord() {
+        hideGoldenRecord()
+        recordLaunchTime = nil
+        guard !isVersusRun, mode != .blackout, mode != .eclipse else { return }
+        #if DEBUG
+        if EasterEggs.isTesting { recordLaunchTime = CGFloat(EasterEggs.testRecordSeconds); return }
+        #endif
+        guard Int.random(in: 0..<EasterEggs.recordOneIn) == 0 else { return }
+        recordLaunchTime = CGFloat(Double.random(in: EasterEggs.recordEarliest...EasterEggs.recordLatest))
+    }
+
+    private func hideGoldenRecord() {
+        recordIsOut = false
+        goldenRecord.isHidden = true
+    }
+
+    /// Comes in from the right edge one time, crosses slowly and turns. It is not a drifter (they come back).
+    private func updateGoldenRecord(scrolled: CGFloat, dt: CGFloat) {
+        if !recordIsOut {
+            guard state == .playing, let launch = recordLaunchTime, runTime >= launch else { return }
+            recordLaunchTime = nil   // one time
+            recordIsOut = true
+            goldenRecord.zRotation = 0
+            let height = CGFloat.random(in: EasterEggs.recordLowestHeight...EasterEggs.recordHighestHeight)
+            goldenRecord.position = CGPoint(x: size.width + EasterEggs.recordDiameter, y: size.height * height)
+            goldenRecord.isHidden = false
+            return
+        }
+        goldenRecord.position.x -= scrolled * EasterEggs.recordScrollFactor
+        goldenRecord.zRotation += 2 * .pi / EasterEggs.recordTurnSeconds * dt
+        if goldenRecord.position.x < -EasterEggs.recordDiameter { hideGoldenRecord() }
+    }
+
     // MARK: - Medals
 
     /// Gives a medal. A seeded (Versus) run never does. The first time, the medal is also noted for the result
@@ -3053,10 +3326,11 @@ final class GameScene: SKScene {
         let caption = SKLabelNode()
         caption.attributedText = withoutTrailingKern(spaced(newMedals.count > 1 ? "NEW MEDALS" : "NEW MEDAL",
                                                             size: 9, weight: .regular))
-        caption.horizontalAlignmentMode = .right
+        // Centered under the medals of this run, whatever their number.
+        caption.horizontalAlignmentMode = .center
         caption.verticalAlignmentMode = .center
         caption.alpha = 0.6
-        caption.position = CGPoint(x: right, y: centerY - medalResultSize / 2 - 9)
+        caption.position = CGPoint(x: (left + right) / 2, y: centerY - medalResultSize / 2 - 9)
         goMedals.addChild(caption)
     }
 
@@ -3259,11 +3533,14 @@ final class GameScene: SKScene {
             let left = lightYears(Double(sprintDistance), .sprint) - ly
             goSub.attributedText = styled([(lightYearsText(left) + " ", .white), ("LY", accent),
                                            (" to the finish", .white)], size: 16, weight: .regular)
+            // Sprint hides goUnit: THE ANSWER takes the place of the text of goSub.
+            if isAnswerRun { goSub.attributedText = styled([("THE ANSWER", accent)], size: 16, weight: .regular) }
         } else {
             goScore.attributedText = withoutTrailingKern(styled([(lightYearsText(ly), .white)],
                                                                 size: bigSize, weight: .light))
             var unit = "LIGHT-YEARS FROM HOME"
             if mode.isLevel { unit += "  ·  \(journeyPercent(ly))%" }
+            if isAnswerRun { unit = "THE ANSWER" }   // in place of the text and its percent
             goUnit.attributedText = withoutTrailingKern(spaced(unit, size: 11, weight: .regular, color: accent))
             goUnit.isHidden = false
             if isNewBest {
@@ -3425,15 +3702,19 @@ final class GameScene: SKScene {
             if lobbyIcon.frame.insetBy(dx: -16, dy: -16).contains(touch.location(in: cam)) {
                 returnToLobby()
             } else {
-                // CONTINUE (or a tap anywhere else) starts a normal run; RACE GHOST races the ghost.
+                // Only the PLAY AGAIN button starts a normal run and only RACE GHOST races the ghost.
+                // A tap anywhere else does nothing.
                 let point = touch.location(in: cam)
+                let hitsContinue = !goContinueButton.isHidden
+                    && goContinueButton.frame.insetBy(dx: -12, dy: -12).contains(point)
+                let hitsGhost = !goGhostButton.isHidden
+                    && goGhostButton.frame.insetBy(dx: -12, dy: -12).contains(point)
+                guard hitsContinue || hitsGhost else { return }
                 if state == .finished, mode.isLevel {
                     // The center was reached: the same level starts again.
                     isGhostRace = false
                 } else {
-                    let wantsGhost = !goGhostButton.isHidden
-                        && goGhostButton.frame.insetBy(dx: -12, dy: -12).contains(point)
-                    isGhostRace = wantsGhost
+                    isGhostRace = hitsGhost && !hitsContinue
                 }
                 resetGame()
                 startGame()
@@ -3469,6 +3750,7 @@ final class GameScene: SKScene {
         let dt = CGFloat(lastTime == 0 ? 0 : min(currentTime - lastTime, 1.0 / 30.0))
         lastTime = currentTime
         pauseButton.isHidden = state != .playing
+        updateShieldLiquid(dt: dt)
 
         updateMusicClock(dt: dt)
         // `step` is dt, except during the lead-in of a ghost race, where it is nudged a little so that
@@ -3528,6 +3810,7 @@ final class GameScene: SKScene {
         updateEclipse()
         updateSpeedLines(speed: scrollSpeed, dt: dt)
         updateParallax(scrolled: scrolled)
+        updateGoldenRecord(scrolled: scrolled, dt: dt)
         updateObstacles(scrolled: scrolled, dt: dt)
         updateMissiles(dt: dt)
         updateColors()
