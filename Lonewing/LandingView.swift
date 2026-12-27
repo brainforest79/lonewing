@@ -210,6 +210,12 @@ struct LandingView: View {
     @State private var messageTask: Task<Void, Never>?
     /// Passes through the black hole since the last normal move (SPAGHETTIFIED needs five in a row).
     @State private var blackHolePasses = 0
+    /// The picture that plays with the text of a day. ModeRoute controls its time; this view draws it.
+    @State private var scene: TributeScene?
+    /// Opacity of the play button (0 while a scene shows).
+    @State private var playOpacity: Double = 1
+    /// Counts the requests to end the text and the scene (a tap on the screen or on a corner icon). ModeRoute listens.
+    @State private var dismissRequest = 0
     #if DEBUG
     @State private var eggTest = EasterEggs.isTesting
     @State private var showDebug = false
@@ -226,6 +232,18 @@ struct LandingView: View {
                 // Darker and slightly blurred tunnel running behind, so the route and text stand out.
                 Rectangle().fill(.ultraThinMaterial).environment(\.colorScheme, .dark).opacity(0.8).ignoresSafeArea()
                 Color.black.opacity(0.6).ignoresSafeArea()
+
+                // While a scene shows, a tap on any free place ends it. Behind the route and the icons.
+                if scene != nil {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            guard !isTwoFingerBusy else { return }
+                            dismissRequest += 1
+                        }
+                        .accessibilityHidden(true)
+                }
 
                 VStack(spacing: compact ? 12 : 28) {
                     // The route: tap a stop, or swipe anywhere on the screen.
@@ -248,6 +266,18 @@ struct LandingView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(locked)
+                    // While a scene shows, the button keeps its room but is invisible, takes no touches
+                    // and is hidden from VoiceOver.
+                    .opacity(playOpacity)
+                    .allowsHitTesting(scene == nil)
+                    .accessibilityHidden(scene != nil)
+                    // The scene: centered, its bottom edge 17 points below the button. No layout change.
+                    .overlay(alignment: .bottom) {
+                        if let scene {
+                            TributeSceneView(scene: scene, compact: compact)
+                                .offset(y: 17)
+                        }
+                    }
                     .padding(.top, compact ? 10 : 30)   // extra distance from the route
                 }
 
@@ -340,10 +370,31 @@ struct LandingView: View {
                 .onEnded { _ in idleClock.touch() }
         )
         .onChange(of: twoFingerAngle) { _, _ in twoFingerClock.touch() }   // also when the system cancels it
+        .onChange(of: scene) { old, new in updatePlayButton(from: old, to: new) }
         .onDisappear { messageTask?.cancel() }
         .onAppear {
             results = LandingView.loadResults()
             withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { pulse = true }
+        }
+    }
+
+    /// The button fades out in 0.4 s when a scene starts, and fades in during the last half of the scene's fade.
+    /// When the scene is gone (also at once), the button is fully there.
+    private func updatePlayButton(from old: TributeScene?, to new: TributeScene?) {
+        guard let new else {
+            if playOpacity != 1 {
+                var immediately = Transaction()
+                immediately.disablesAnimations = true
+                withTransaction(immediately) { playOpacity = 1 }
+            }
+            return
+        }
+        if new.fadeStart != nil {
+            guard old?.fadeStart == nil else { return }
+            let half = new.fadeDuration / 2
+            withAnimation(.easeIn(duration: half).delay(half)) { playOpacity = 1 }
+        } else {
+            withAnimation(.easeOut(duration: 0.4)) { playOpacity = 0 }
         }
     }
 
@@ -481,7 +532,8 @@ struct LandingView: View {
                       },
                       onThroughBlackHole: { passedBlackHole() },
                       onTurnedAround: { award(.turnAround) },
-                      onTributeFound: { day in award(day.medal) })
+                      onTributeFound: { day in award(day.medal) },
+                      scene: $scene, dismissRequest: dismissRequest)
             Text(selectedMode.title)
                 .id(selectedMode)
                 .font(.system(size: 15, weight: .bold, design: .monospaced))
@@ -516,6 +568,7 @@ struct LandingView: View {
                                           @ViewBuilder icon: () -> Icon) -> some View {
         Button(action: {
             guard !isTwoFingerBusy else { return }
+            if scene != nil { dismissRequest += 1 }   // an icon also ends the scene
             action()
         }) {
             icon()
@@ -775,6 +828,10 @@ private struct ModeRoute: View {
     let onTurnedAround: () -> Void
     /// The text of a day has all the stars of its first line: the player found the tribute.
     let onTributeFound: (StarDay) -> Void
+    /// The picture of the day. Only this view sets its times; LandingView draws it.
+    @Binding var scene: TributeScene?
+    /// LandingView counts up when a tap or an icon asks to end the text and the scene.
+    let dismissRequest: Int
 
     /// Room left and right of the line, for the tap areas and the black holes at both ends.
     static let edgePadding: CGFloat = 44
@@ -837,7 +894,10 @@ private struct ModeRoute: View {
 
     init(selected: GameMode, width: CGFloat, neon: Color, wrap: Int, twoFingerAngle: Double?,
          idleClock: IdleClock, idleAllowed: Bool, onSelect: @escaping (GameMode) -> Void, onThroughBlackHole: @escaping () -> Void,
-         onTurnedAround: @escaping () -> Void, onTributeFound: @escaping (StarDay) -> Void) {
+         onTurnedAround: @escaping () -> Void, onTributeFound: @escaping (StarDay) -> Void,
+         scene: Binding<TributeScene?>, dismissRequest: Int) {
+        _scene = scene
+        self.dismissRequest = dismissRequest
         self.selected = selected
         self.width = width
         self.neon = neon
@@ -941,7 +1001,10 @@ private struct ModeRoute: View {
 
             ForEach(GameMode.allCases, id: \.self) { mode in
                 let range = tapRange(of: mode)
-                Button { onSelect(mode) } label: {
+                Button {
+                    if scene != nil && mode == selected { dismissTribute() }   // a stop also ends the scene
+                    onSelect(mode)
+                } label: {
                     Color.clear
                         .frame(width: range.upperBound - range.lowerBound, height: tapHeight)
                         .contentShape(Rectangle())
@@ -956,6 +1019,7 @@ private struct ModeRoute: View {
         // The text of the day: above everything, no touches, no change to the layout.
         .overlay(alignment: .topLeading) { tributeLayer }
         .onChange(of: selected) { old, new in fly(from: old, to: new) }
+        .onChange(of: dismissRequest) { _, _ in dismissTribute() }
         .onChange(of: twoFingerAngle) { old, new in followFingers(from: old, to: new) }
         .onChange(of: idleAllowed) { _, allowed in
             if allowed {
@@ -1172,7 +1236,7 @@ private struct ModeRoute: View {
         if let second = day.secondLine { lines.append(second) }
         let scrolls = day.secondLine != nil
         // The slow scroll of the end titles runs even with Reduce Motion on (the player asked for it).
-        let reduced = reduceMotion && !scrolls
+        let reduced = reduceMotion && !EasterEggs.forceTributeAnimations && !scrolls
         // One step for the whole text: the distance between two stars.
         let widest = lines.map(\.count).max() ?? 1
         let columns = widest * 6 - 1
@@ -1235,6 +1299,10 @@ private struct ModeRoute: View {
         tributeTask?.cancel()
         let built = makeTribute(day, fromX: fromX, toX: toX, dashDuration: dashDuration)
         tribute = built
+        // The scene starts with the text (not with VoiceOver: then text and button work as before).
+        let sceneSeconds = UIAccessibility.isVoiceOverRunning ? nil : day.sceneSeconds
+        scene = sceneSeconds == nil ? nil
+            : TributeScene(day: day, start: built.start, fadeStart: nil, fadeDuration: 1, hulls: TributeHulls.make(for: day))
         AccessibilityNotification.Announcement(day.spoken).post()
         tributeTask = Task { @MainActor in
             // The first line is complete: the medal (not if the player has flown away before).
@@ -1245,38 +1313,69 @@ private struct ModeRoute: View {
             try? await Task.sleep(for: .seconds(max(0, built.complete - firstLine)))
             if Task.isCancelled { return }
             if built.scrolls && !built.reduceMotion {
-                tribute = nil   // the end titles have left: nothing to hold
-                return
+                tribute = nil   // the end titles have left: only the text is gone, the scene can go on
+                if sceneSeconds == nil {
+                    scene = nil
+                    return
+                }
+            } else {
+                tribute?.holding = true
             }
-            tribute?.holding = true
-            try? await Task.sleep(for: .seconds(4))
+            if let sceneSeconds {
+                // With a scene the text rests until the scene is over.
+                let remaining = sceneSeconds - Date().timeIntervalSince(built.start)
+                try? await Task.sleep(for: .seconds(max(0, remaining)))
+            } else {
+                try? await Task.sleep(for: .seconds(4))
+            }
             if Task.isCancelled { return }
             tribute?.holding = false
-            tribute?.fadeStart = Date()
+            let fadeStart = Date()
+            tribute?.fadeStart = fadeStart
             tribute?.fadeDuration = 1
+            scene?.fadeStart = fadeStart   // the text and the scene fade out together
+            scene?.fadeDuration = 1
             try? await Task.sleep(for: .seconds(1))
             if Task.isCancelled { return }
             tribute = nil
+            scene = nil
         }
     }
 
     /// A new flight, a run, a screen that opens: the text fades out in 0.3 s (or goes at once).
     private func dismissTribute(immediately: Bool = false) {
-        guard let current = tribute else { return }
         if immediately {
             tributeTask?.cancel()
             tribute = nil
+            scene = nil
+            return
+        }
+        guard let current = tribute else {
+            // The text is gone (its scroll is over) and only the scene is there: it fades out in 0.3 s.
+            guard let alone = scene, alone.fadeStart == nil else { return }   // already on its way out: it continues
+            tributeTask?.cancel()
+            scene?.fadeStart = Date()
+            scene?.fadeDuration = 0.3
+            tributeTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(0.3))
+                if Task.isCancelled { return }
+                scene = nil
+            }
             return
         }
         guard current.fadeStart == nil else { return }   // already on its way out
         tributeTask?.cancel()
+        let fadeStart = Date()
         tribute?.holding = false
-        tribute?.fadeStart = Date()
+        tribute?.fadeStart = fadeStart
         tribute?.fadeDuration = 0.3
+        scene?.fadeStart = fadeStart
+        scene?.fadeDuration = 0.3
         tributeTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(0.3))
             if Task.isCancelled { return }
             tribute = nil
+            scene = nil
         }
     }
 
@@ -1906,10 +2005,10 @@ private struct JourneyView: View {
                         withAnimation(.easeOut(duration: 0.2)) { fullImage = image }
                     }
                 }
-                // Swipe left for the next star, right for the previous one.
+                // Swipe down for the next star (or date), up for the previous one.
                 .gesture(DragGesture(minimumDistance: 30).onEnded { value in
-                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                    step(value.translation.width < 0 ? 1 : -1)
+                    guard abs(value.translation.height) > abs(value.translation.width) else { return }
+                    step(value.translation.height > 0 ? 1 : -1)
                 })
 
             if listOpen {

@@ -24,6 +24,9 @@ enum EasterEggs {
     // THE DATES: swipe left on "THE JOURNEY" on the journey screen.
     static let datesTitle = "THE DATES"
 
+    /// The text of the day and its scene play in full even when Reduce Motion is on. Set to false to respect it.
+    static let forceTributeAnimations = true
+
     /// The ship on the selection screen gets bored after this many quiet seconds.
     static let idleSeconds: Double = 30
 
@@ -62,7 +65,7 @@ enum EasterEggs {
 
     /// The text for the next complete trip while testing.
     static func nextTestDay() -> StarDay {
-        let all = StarDay.allCases
+        let all: [StarDay] = [.laika, .gagarin, .apollo11, .wowSignal, .laserDog]
         let day = all[testDayIndex % all.count]
         testDayIndex += 1
         return day
@@ -111,6 +114,17 @@ enum StarDay: CaseIterable {
         case .wowSignal: "A TRIBUTE TO THE WOW! SIGNAL"
         case .laserDog: "A TRIBUTE TO LASER DOG"
         case .laika: "A TRIBUTE TO LAIKA"
+        }
+    }
+
+    /// How long the picture plays on the selection screen with the text; nil = no scene for this day.
+    var sceneSeconds: Double? {
+        switch self {
+        case .laika: 9.0
+        case .gagarin: 10.0
+        case .apollo11: 11.0
+        case .wowSignal: 11.0
+        case .laserDog: 12.5
         }
     }
 
@@ -167,6 +181,7 @@ enum StarFont {
         "J": ["00111", "00010", "00010", "00010", "00010", "10010", "01100"],
         "K": ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
         "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
+        "M": ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
         "N": ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
         "O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
         "P": ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
@@ -178,6 +193,8 @@ enum StarFont {
         "W": ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
         "Y": ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
         "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+        "2": ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
+        "3": ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
         "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
         "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
         "!": ["00100", "00100", "00100", "00100", "00100", "00000", "00100"],

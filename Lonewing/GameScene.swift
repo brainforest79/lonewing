@@ -601,6 +601,8 @@ final class GameScene: SKScene {
     /// Translucent hexagon drawn around the ship.
     private let shield = SKShapeNode()
     private let trail = SKEmitterNode()
+    /// Smoke from a damaged ship: flat squares in black, grey and dark grey (one emitter for each shade).
+    private let smokeEmitters: [SKEmitterNode] = [SKEmitterNode(), SKEmitterNode(), SKEmitterNode()]
     // Flat exhaust (wedge styles): a unit triangle (length 1, height 1) scaled each frame.
     private let flame = SKNode()
     private let flameOuter = SKShapeNode()
@@ -861,14 +863,15 @@ final class GameScene: SKScene {
         debris.emissionAngle = .pi
         debris.emissionAngleRange = 0.6
         debris.particlePositionRange = CGVector(dx: 0, dy: 4)
-        debris.particleAlpha = 0.9
+        debris.particleAlpha = 0.7             // white, each piece with its own transparency (0.3 ... 1)
+        debris.particleAlphaRange = 0.7
         debris.particleAlphaSpeed = -1.2
-        debris.particleScale = 0.5
-        debris.particleScaleRange = 0.3
+        debris.particleScale = 0.55            // and its own size (about 0.15 ... 0.95)
+        debris.particleScaleRange = 0.8
         debris.particleScaleSpeed = -0.8
         debris.particleRotationRange = .pi
         debris.particleRotationSpeed = 4
-        debris.particleColor = UIColor(red: 1, green: 0.7, blue: 0.15, alpha: 1)
+        debris.particleColor = .white
         debris.particleColorBlendFactor = 1
         debris.particleBlendMode = .alpha
         debris.targetNode = self
@@ -877,6 +880,32 @@ final class GameScene: SKScene {
         mixedLayer.zPosition = 4   // just behind the ship
         addChild(mixedLayer)
 
+        // Smoke: the ship releases it while it is damaged (see updateShieldDisplay). The particles stay in the scene.
+        let smokeShades: [UIColor] = [UIColor(white: 0.03, alpha: 1), UIColor(white: 0.5, alpha: 1), UIColor(white: 0.22, alpha: 1)]
+        for (emitter, shade) in zip(smokeEmitters, smokeShades) {
+            emitter.particleTexture = squareTexture
+            emitter.particleBirthRate = 0
+            emitter.particleLifetime = 1.1
+            emitter.particleLifetimeRange = 0.4
+            emitter.emissionAngle = .pi
+            emitter.emissionAngleRange = 0.7
+            emitter.particleSpeed = 60
+            emitter.particleSpeedRange = 30
+            emitter.particlePositionRange = CGVector(dx: 6, dy: 6)
+            emitter.particleColor = shade
+            emitter.particleColorBlendFactor = 1
+            emitter.particleAlpha = 0.9
+            emitter.particleAlphaSpeed = -0.8
+            emitter.particleScale = 0.7
+            emitter.particleScaleRange = 0.4
+            emitter.particleScaleSpeed = 0.25   // the smoke grows a little as it drifts away
+            emitter.particleRotationRange = .pi
+            emitter.particleRotationSpeed = 2
+            emitter.particleBlendMode = .alpha
+            emitter.zPosition = -0.5
+            emitter.targetNode = self
+            ship.addChild(emitter)
+        }
         ship.addChild(trail)
         ship.addChild(mixedTrail)
         ship.addChild(flame)
@@ -1095,6 +1124,10 @@ final class GameScene: SKScene {
         crackMinor.isHidden = damage < 1
         crackMore.isHidden = damage < 2
 
+        // Smoke while the ship is damaged; with full health it stops and the ship is normal again.
+        let smokeRate: CGFloat = Setting.particles.isOn && !dead ? (damage >= 2 ? 16 : 9) : 0
+        for emitter in smokeEmitters { emitter.particleBirthRate = damage >= 1 ? smokeRate : 0 }
+
         // At one point left, the bubble and the remaining HUD block blink as a warning.
         shield.removeAction(forKey: "blink")
         liquidCrop.removeAction(forKey: "blink")
@@ -1140,6 +1173,7 @@ final class GameScene: SKScene {
         shieldLevel = shieldTargetLevel()   // the liquid starts full at once
         updateShieldDisplay()
         drawLiquid()
+        smokeEmitters.forEach { $0.resetSimulation() }   // no smoke left from the last run
     }
 
     /// Called when the ship hits a rock: the rock breaks and the shield takes the damage.
@@ -3995,6 +4029,7 @@ final class GameScene: SKScene {
             }
         }
         trail.particleSpeed = speedValue
+        for emitter in smokeEmitters { emitter.particleSpeed = speedValue * 0.8 }
         updateFlame(dt: dt)
     }
 
