@@ -626,6 +626,7 @@ struct LandingView: View {
         UserDefaults.standard.removeObject(forKey: "sprintBestSplits")
         UserDefaults.standard.set(0, forKey: "ghostDistance")   // the scene also deletes the ghost itself
         MedalStore.shared.reset()   // all medals go, in memory too
+        UserDefaults.standard.removeObject(forKey: Ship.wonKey)   // the ships won in Versus are locked again
         Logbook.shared.reset()      // the logbook is zero again, in memory too
         NotificationCenter.default.post(name: .debugResetScore, object: nil)
         results = LandingView.loadResults()   // the route shows the best results again
@@ -737,8 +738,11 @@ private struct SparkleView: View {
 
 /// The outline of the selected ship (nose to the right), fitted into the frame it is given.
 private struct ShipOutline: Shape {
+    /// Given by the caller (`Ship.selected`), so the shape is drawn again when the ship changes (RESET SCORE).
+    let ship: Ship
+
     func path(in rect: CGRect) -> Path {
-        let outline = Ship.selected.path(scale: 1)
+        let outline = ship.path(scale: 1)
         let bounds = outline.boundingBoxOfPath
         let fit = min(rect.width / max(bounds.width, 1), rect.height / max(bounds.height, 1))
         var transform = CGAffineTransform(translationX: rect.midX, y: rect.midY)
@@ -915,7 +919,7 @@ private struct ModeRoute: View {
                 .offset(x: -(shipSize / 2 + 13))
                 .opacity(Double(streak))
 
-                ShipOutline()
+                ShipOutline(ship: Ship.selected)
                     .stroke(shipColor, style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
                     .frame(width: shipSize, height: shipSize)
             }

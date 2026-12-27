@@ -14,6 +14,10 @@ enum MedalRules {
     static let sprintHundredths = 4500
     /// CLOSE CALL: rocks passed at a very short distance (`nearMissDistance`) in one run.
     static let closeCallRocks = 10
+    /// NERVES OF STEEL: rocks passed at a very short distance (`nearMissDistance`) in one ONE LIFE run.
+    static let nervesOfSteelRocks = 10
+    /// OLD FRIEND: light-years to reach in one run, in any mode.
+    static let oldFriendLightYears: Double = GameMode.journeyLightYears
     /// EVASION: missiles that leave the screen without hitting the ship, in one run.
     static let evasionMissiles = 5
     /// LAST LIGHT: light-years flown with an empty shield, in total for one level run.
@@ -55,14 +59,14 @@ enum MedalGroup: CaseIterable {
     }
 }
 
-/// The 37 medals. The raw values are saved ("medals.earned"), so never change them.
+/// The 39 medals. The raw values are saved ("medals.earned"), so never change them.
 enum Medal: String, CaseIterable {
     // Places: passing the place in one of the five levels.
     case proximaCentauri, pleiades, orionNebula, ringNebula, lagoonNebula, cassiopeiaA, omegaCentauri
-    // Levels: completing the level (26000 LY).
-    case adrift, astray, forsaken, eclipse, comet
+    // Levels: completing the level (26000 LY). oldFriend: 26000 LY in any mode (it has no level).
+    case adrift, astray, forsaken, eclipse, comet, oldFriend
     // Modes
-    case blackout, oneLife, sprint
+    case blackout, oneLife, sprint, nervesOfSteel
     // Flight
     case untouched, closeCall, secondWind, pastSelf, directHit, evasion, lastLight, threadTheNeedle
     // Logbook: from the totals of all runs
@@ -113,8 +117,8 @@ enum Medal: String, CaseIterable {
         switch self {
         case .proximaCentauri, .pleiades, .orionNebula, .ringNebula, .lagoonNebula, .cassiopeiaA, .omegaCentauri:
             .places
-        case .adrift, .astray, .forsaken, .eclipse, .comet: .levels
-        case .blackout, .oneLife, .sprint: .modes
+        case .adrift, .astray, .forsaken, .eclipse, .comet, .oldFriend: .levels
+        case .blackout, .oneLife, .sprint, .nervesOfSteel: .modes
         case .untouched, .closeCall, .secondWind, .pastSelf, .directHit, .evasion, .lastLight, .threadTheNeedle:
             .flight
         case .oneMoreTime, .soClose, .lightYearsFromHome, .wanderer: .logbook
@@ -127,9 +131,11 @@ enum Medal: String, CaseIterable {
         if let placeName { return placeName }
         if let level { return level.title }
         switch self {
+        case .oldFriend: return "OLD FRIEND"
         case .blackout: return "BLACKOUT"
         case .oneLife: return "ONE LIFE"
         case .sprint: return "SPRINT"
+        case .nervesOfSteel: return "NERVES OF STEEL"
         case .untouched: return "UNTOUCHED"
         case .closeCall: return "CLOSE CALL"
         case .secondWind: return "SECOND WIND"
@@ -161,9 +167,12 @@ enum Medal: String, CaseIterable {
         if let ly = placeLightYears { return "\(lightYearsText(ly)) LY" }
         if level != nil { return "\(Int(GameMode.journeyLightYears)) LY" }
         switch self {
+        case .oldFriend: return "\(Int(MedalRules.oldFriendLightYears)) LY in any mode"
         case .blackout: return "Reach \(lightYearsText(MedalRules.blackoutLightYears)) LY"
         case .oneLife: return "Reach \(lightYearsText(MedalRules.oneLifeLightYears)) LY"
         case .sprint: return "Finish in less than \(GameMode.formatTime(MedalRules.sprintHundredths)) s"
+        case .nervesOfSteel:
+            return "Pass \(MedalRules.nervesOfSteelRocks) rocks at a very short distance in one ONE LIFE run."
         case .untouched:
             return "Reach \(lightYearsText(MedalRules.untouchedLightYears)) LY in a level. Hit no rock."
         case .closeCall: return "Pass \(MedalRules.closeCallRocks) rocks at a very short distance in one run."
@@ -312,6 +321,11 @@ final class MedalStore {
         }
         if reached(.blackout, MedalRules.blackoutLightYears) { deserved.insert(.blackout) }
         if reached(.oneLife, MedalRules.oneLifeLightYears) { deserved.insert(.oneLife) }
+        // OLD FRIEND: a level finished, or BLACKOUT / ONE LIFE flown to the full distance.
+        if deserved.contains(where: { $0.level != nil }) || reached(.blackout, MedalRules.oldFriendLightYears)
+            || reached(.oneLife, MedalRules.oldFriendLightYears) {
+            deserved.insert(.oldFriend)
+        }
         let sprintTime = defaults.integer(forKey: "sprintBestTime")   // 0 = no time
         if sprintTime > 0 && sprintTime < MedalRules.sprintHundredths { deserved.insert(.sprint) }
 

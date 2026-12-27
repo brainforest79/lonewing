@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The colors of the 8 slots. Easy to tell apart on the dark background; slot 0 (the host) is the neon cyan.
 let versusColors: [Color] = [
@@ -29,6 +30,23 @@ private struct VersusShipShape: Shape {
     }
 }
 
+/// Makes the own tile a button (with its own accessibility label); other tiles stay as they are.
+private struct OwnTileButton: ViewModifier {
+    let isMine: Bool
+    let label: String
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if isMine {
+            Button(action: action) { content }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label)
+        } else {
+            content
+        }
+    }
+}
+
 /// Versus, over the scene: page 1 (name, HOST and the races near you) and page 2 (the waiting room).
 struct VersusView: View {
     let session: VersusSession
@@ -36,6 +54,8 @@ struct VersusView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var nameFocused: Bool
+    /// The window with all ships is open (waiting room only).
+    @State private var showShips = false
 
     private let neon = Color(red: 0.2, green: 0.9, blue: 1.0)
 
@@ -57,6 +77,14 @@ struct VersusView: View {
                     } else {
                         listPage
                     }
+
+                    // The ship window: only in the waiting room, so it can never stay open after a state change.
+                    if showShips && session.state == .waitingRoom {
+                        shipWindow
+                    }
+                }
+                .onChange(of: session.state) { _, state in
+                    if state != .waitingRoom { showShips = false }
                 }
                 // Take every touch on this screen, so none reaches the screens behind it.
                 .contentShape(Rectangle())
@@ -235,8 +263,16 @@ struct VersusView: View {
 
             HStack(alignment: .top, spacing: 24) {
                 // 8 places: 4 and 4.
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
-                    ForEach(0..<versusMaxPlayers, id: \.self) { slot in place(slot) }
+                VStack(spacing: 6) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+                        ForEach(0..<versusMaxPlayers, id: \.self) { slot in place(slot) }
+                    }
+                    Text("TAP YOUR TILE TO CHANGE SHIP")
+                        .font(.system(size: 9, weight: .regular, design: .monospaced))
+                        .tracking(2)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                 }
                 .frame(maxWidth: .infinity)
 
@@ -256,6 +292,8 @@ struct VersusView: View {
     private func place(_ slot: Int) -> some View {
         let player = session.players.first { $0.slot == slot }
         let color = versusColor(slot: slot)
+        // Only the own tile, only in the waiting room (not while the course is made).
+        let isMine = player?.id == session.myID && session.state == .waitingRoom
         return VStack(spacing: 6) {
             if let player {
                 VersusShipShape(ship: Ship(rawValue: player.ship) ?? .manta)
@@ -285,10 +323,92 @@ struct VersusView: View {
         }
         .frame(maxWidth: .infinity, minHeight: 78)
         .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 6).fill(isMine ? color.opacity(0.12) : .clear))
         .overlay(RoundedRectangle(cornerRadius: 6)
-            .stroke(player == nil ? .white.opacity(0.12) : color.opacity(0.6), lineWidth: 1))
+            .stroke(player == nil ? .white.opacity(0.12) : (isMine ? color : color.opacity(0.6)),
+                    lineWidth: isMine ? 2 : 1))
+        .overlay(alignment: .topTrailing) {
+            if isMine {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(color)
+                    .padding(5)
+            }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(player.map { "\($0.name)\(slot == 0 ? ", host" : "")" } ?? "Open place")
+        .contentShape(Rectangle())
+        .modifier(OwnTileButton(isMine: isMine, label: player.map { "\($0.name), \((Ship(rawValue: $0.ship) ?? .manta).title), change ship" } ?? "") {
+            showShips = true
+        })
+    }
+
+    // MARK: - Ship window
+
+    private var shipWindow: some View {
+        let mine = session.players.first { $0.id == session.myID }
+        let color = versusColor(slot: mine?.slot ?? session.mySlot)
+        let current = Ship(rawValue: mine?.ship ?? "") ?? Ship.selected
+        return ZStack {
+            Color.black.opacity(0.8)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { showShips = false }   // a tap outside the panel closes it
+
+            VStack(spacing: 8) {
+                ZStack {
+                    title("SELECT SHIP")
+                    HStack { smallButton("CLOSE") { showShips = false }; Spacer() }
+                }
+                ScrollView(.vertical, showsIndicators: false) {
+                    // At most 5 columns; any number of ships.
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: min(5, Ship.allCases.count)),
+                              spacing: 8) {
+                        ForEach(Ship.allCases, id: \.self) { ship in shipCell(ship, color: color, selected: ship == current) }
+                    }
+                    .padding(2)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: 520, maxHeight: 280)
+            .background(Color.black)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.35), lineWidth: 1))
+            .padding(.horizontal, 28)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .onTapGesture {}   // a tap on the panel itself does nothing
+        }
+    }
+
+    private func shipCell(_ ship: Ship, color: Color, selected: Bool) -> some View {
+        // Read each time the window is drawn, so a new medal opens the ship at once.
+        let locked = !ship.isUnlocked
+        return Button {
+            guard !locked else { return }
+            session.selectShip(ship)
+            showShips = false
+        } label: {
+            VStack(spacing: 5) {
+                VersusShipShape(ship: ship)
+                    .stroke(locked ? Color.white.opacity(0.22) : color,
+                            style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                    .frame(width: 36, height: 26)
+                    .shadow(color: locked ? .clear : color.opacity(0.7), radius: 4)
+                Text(ship.title)
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(locked ? 0.5 : 0.85))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
+            .frame(maxWidth: .infinity, minHeight: 62)
+            .padding(.vertical, 4)
+            .overlay(RoundedRectangle(cornerRadius: 6)
+                .stroke(selected ? Color.white : .white.opacity(0.15), lineWidth: selected ? 2 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(locked ? "\(ship.title), locked" : ship.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var levelPicker: some View {
@@ -384,6 +504,10 @@ extension VersusView {
                     winner
                         .padding(.top, 6)
                 }
+                if let ship = session.wonShip {
+                    prizeLine(ship)
+                        .padding(.top, 4)
+                }
 
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 5) {
@@ -426,6 +550,25 @@ extension VersusView {
                 }
             }
         )
+    }
+
+    /// One line (it does not scroll): the outline of the ship that was won, in gold, and its name.
+    private func prizeLine(_ ship: Ship) -> some View {
+        let gold = Color(red: 0.96, green: 0.75, blue: 0.14)
+        return HStack(spacing: 8) {
+            VersusShipShape(ship: ship)
+                .stroke(gold, style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
+                .frame(width: 28, height: 18)
+            Text("NEW SHIP: \(ship.title)")
+                .font(.system(size: 14, weight: .black, design: .monospaced))
+                .tracking(2)
+                .foregroundStyle(gold)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .padding(.horizontal, 28)
+        .accessibilityElement(children: .combine)
+        .onAppear { UINotificationFeedbackGenerator().notificationOccurred(.success) }   // once, when the line shows
     }
 
     private func playerName(_ slot: Int) -> String {

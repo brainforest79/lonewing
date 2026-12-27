@@ -34,6 +34,8 @@ protocol VersusRaceDisplay: AnyObject {
     func removeOpponents()
     func setFlying(_ flying: Int, of total: Int)
     func endVersusRace()
+    /// The player picked another ship in the waiting room: show Ship.selected.
+    func applyShip()
 }
 
 enum VersusResultStatus: String, Codable {

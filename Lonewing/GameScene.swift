@@ -796,6 +796,7 @@ final class GameScene: SKScene {
                 }
                 self?.sprintBestTime = 0
                 self?.sprintBestSplits = []
+                self?.applyShip()   // the medals are gone: a locked ship becomes MANTA at once
                 self?.updateHUD()
             }
         }
@@ -1619,7 +1620,7 @@ final class GameScene: SKScene {
     private func updateHullSplit(for selected: Ship) {
         let outline = selected.path(scale: 1)
         let bounds = outline.boundingBoxOfPath
-        let splitX = bounds.minX + bounds.width * 0.3
+        let splitX = bounds.minX + bounds.width * selected.splitShare
 
         let mask = SKShapeNode(path: outline)
         mask.fillColor = .white
@@ -1643,7 +1644,7 @@ final class GameScene: SKScene {
     // MARK: - Cockpit window
 
     private let windowRadius: CGFloat = 2.6
-    private let windowX: CGFloat = 2.5
+    private var windowX: CGFloat = 2.5
     private let windowSpinRate: CGFloat = 0.025   // radians per point of vertical travel
     /// Clipped to the hull outline, so the window never sticks out past the edge.
     private let windowCrop = SKCropNode()
@@ -1662,12 +1663,6 @@ final class GameScene: SKScene {
         glass.lineWidth = 0.7
         windowNode.addChild(glass)
 
-        let glint = SKShapeNode(circleOfRadius: r * 0.28)
-        glint.fillColor = UIColor(red: 0.55, green: 0.85, blue: 1, alpha: 0.9)
-        glint.strokeColor = .clear
-        glint.position = CGPoint(x: r * 0.3, y: r * 0.3)
-        windowNode.addChild(glint)
-
         windowCrop.addChild(windowNode)
         windowCrop.zPosition = 1
         ship.addChild(windowCrop)
@@ -1680,6 +1675,7 @@ final class GameScene: SKScene {
         mask.fillColor = .white
         mask.strokeColor = .clear
         windowCrop.maskNode = mask
+        windowX = selected.windowX
         windowTravel = max(0, selected.halfHeight(at: windowX) - 0.5)
         updateWindow()
     }
@@ -1733,7 +1729,9 @@ final class GameScene: SKScene {
             frame.lineWidth = 2
             frame.fillColor = .clear
             let preview = makePreview(of: ship)
+            preview.name = "preview"
             let label = SKLabelNode()
+            label.name = "title"
             label.attributedText = spaced(ship.title, size: 11, weight: .regular)
             label.verticalAlignmentMode = .top
             label.position = CGPoint(x: 0, y: -66)
@@ -1754,12 +1752,25 @@ final class GameScene: SKScene {
         shipsCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
         shipsCloseBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
 
-        // Fit all cells in one row, shrinking them when there isn't enough room.
-        let count = CGFloat(shipCells.count)
-        let cellWidth = min(size.width * 0.25, 190, (size.width - inset * 2) / count)
+        // One row for up to five ships, otherwise two rows (first row on top).
+        let total = shipCells.count
+        let rows = total > 5 ? 2 : 1
+        let columns = (total + rows - 1) / rows
+        let cellWidth = min(size.width * 0.25, 190, (size.width - inset * 2) / CGFloat(columns))
+        let top = size.height * 0.3 - min(size.height * 0.1, 40) / 2 - 14
+        let bottom = -size.height / 2 + 22
+        let rowHeight = min(170, (top - bottom) / CGFloat(rows))
+        let cellScale = min(1, cellWidth / 160, rowHeight / 142)
+        let areaCenterY = (top + bottom) / 2
         for (i, cell) in shipCells.enumerated() {
-            cell.node.setScale(min(1, cellWidth / 160))
-            cell.node.position = CGPoint(x: (CGFloat(i) - (count - 1) / 2) * cellWidth, y: -size.height * 0.02)
+            let row = i / columns
+            let inRow = min(columns, total - row * columns)   // the last row may be short; it is centered
+            let column = i - row * columns
+            let rowCenterY = areaCenterY + (CGFloat(rows - 1) / 2 - CGFloat(row)) * rowHeight
+            cell.node.setScale(cellScale)
+            // The cell spans 50 above to 80 below its node, so its middle is 15 * scale below the node.
+            cell.node.position = CGPoint(x: (CGFloat(column) - CGFloat(inRow - 1) / 2) * cellWidth,
+                                         y: rowCenterY + 15 * cellScale)
         }
     }
 
@@ -1767,9 +1778,24 @@ final class GameScene: SKScene {
         let selected = Ship.selected
         for cell in shipCells {
             let isSelected = cell.ship == selected
+            // The lock is read each time (the screen opens, a ship is picked), so a new medal counts at once.
+            let isLocked = !cell.ship.isUnlocked
             cell.frame.strokeColor = UIColor.white.withAlphaComponent(isSelected ? 1 : 0.3)
             cell.frame.fillColor = UIColor.white.withAlphaComponent(isSelected ? 0.12 : 0)
+            // A locked ship: its outline only (white, 0.22), and a dimmer name.
+            (cell.node.childNode(withName: "preview") as? SKShapeNode)?.alpha = isLocked ? 0.22 : 1
+            cell.node.childNode(withName: "title")?.alpha = isLocked ? 0.5 : 1
         }
+    }
+
+    /// A short, small shake of a cell that cannot be chosen.
+    private func shakeShipCell(_ node: SKNode) {
+        node.removeAction(forKey: "shake")
+        let x = node.position.x
+        node.run(.sequence([
+            .moveTo(x: x - 4, duration: 0.04), .moveTo(x: x + 4, duration: 0.07),
+            .moveTo(x: x - 3, duration: 0.06), .moveTo(x: x, duration: 0.04)
+        ]), withKey: "shake")
     }
 
     private func openShips() {
@@ -1798,6 +1824,11 @@ final class GameScene: SKScene {
             let area = CGRect(x: cell.node.position.x - 75 * s, y: cell.node.position.y - 80 * s,
                               width: 150 * s, height: 130 * s)
             if area.contains(point) {
+                guard cell.ship.isUnlocked else {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    shakeShipCell(cell.node)
+                    return
+                }
                 Ship.selected = cell.ship
                 applyShip()
                 refreshShipCells()
@@ -3033,6 +3064,7 @@ final class GameScene: SKScene {
         if mode == .adrift { finishRecording(meters: length) }
         if length > activeBest { activeBest = length }
         if let medal = Medal.level(mode) { awardMedal(medal, showMoment: false) }
+        awardMedal(.oldFriend, showMoment: false)
         // PAST SELF: a ghost that completed the level cannot be passed, so completing it too is enough.
         if let race = activeRace, !isVersusRun, race.distance >= length { awardMedal(.pastSelf, showMoment: false) }
         logRun(meters: length)
@@ -3329,6 +3361,8 @@ final class GameScene: SKScene {
     private func updateMedals() {
         guard state == .playing, !isVersusRun else { return }
         let reached = lightYears(Double(distance), mode) + 1e-6
+        // OLD FRIEND: 26000 LY in any mode (a level that ends gives it in `completeLevel`).
+        if reached >= MedalRules.oldFriendLightYears { awardMedal(.oldFriend) }
         switch mode {
         case .blackout:
             if reached >= MedalRules.blackoutLightYears { awardMedal(.blackout) }
@@ -3355,6 +3389,7 @@ final class GameScene: SKScene {
     private func countCloseCalls(_ count: Int) {
         closeCalls += count
         if closeCalls >= MedalRules.closeCallRocks { awardMedal(.closeCall) }
+        if mode == .oneLife, closeCalls >= MedalRules.nervesOfSteelRocks { awardMedal(.nervesOfSteel) }
     }
 
     /// A run ended (crash, completed level, Sprint finish) with a distance larger than 0: it goes into the

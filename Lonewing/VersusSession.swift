@@ -5,7 +5,7 @@ import SwiftUI
 import UIKit
 
 /// The version of the Versus messages. A host refuses a guest with another version.
-let versusProtocolVersion = 1
+let versusProtocolVersion = 2
 /// The most players in one race.
 let versusMaxPlayers = 8
 
@@ -55,6 +55,8 @@ enum VersusMessage: Codable {
     /// Host to guest: the time of the guest that came back, and the time of the host.
     case pong(sent: Double, host: Double)
     case leave
+    /// Guest to host: the guest picked another ship (raw value) in the waiting room.
+    case ship(String)
 
     // The race. Every one has the race id; a message with another race id is ignored.
     /// Host to all: the seed is a string (a JSON number can lose digits), the level, and the players.
@@ -111,6 +113,8 @@ final class VersusSession {
     private(set) var raceNotice: String?
     /// The host is gone during the race: "THE HOST LEFT" or "CONNECTION LOST".
     private(set) var hostGone: String?
+    /// The ship this phone won in the race that just ended (new only; nil otherwise).
+    private(set) var wonShip: Ship?
     /// A message in the waiting room (the race did not start).
     private(set) var roomNotice: String?
 
@@ -387,6 +391,20 @@ final class VersusSession {
         roomChanged()
     }
 
+    /// The player picks a ship in the waiting room. It is the same setting as the ships screen.
+    func selectShip(_ ship: Ship) {
+        guard state == .waitingRoom, ship.isUnlocked,   // a locked ship cannot be chosen
+              let index = players.firstIndex(where: { $0.id == myID }) else { return }
+        Ship.selected = ship
+        display?.applyShip()
+        players[index].ship = ship.rawValue
+        if isHost {
+            roomChanged()
+        } else if let hostPeer {
+            send(.ship(ship.rawValue), to: hostPeer)
+        }
+    }
+
     /// LEAVE: a guest goes back to the list; the host closes the race for all.
     func leave() {
         guard inRoomOrRace || isJoining else { return }
@@ -579,6 +597,12 @@ final class VersusSession {
         case .finished(let id, let slot, let hits):
             guard id == raceID, slot == self.slot(of: peer), hits >= 0 else { return }
             markDone(slot: slot, status: .finished, meters: raceMeters, hits: hits)
+        case .ship(let raw):
+            // The player comes from the connection, never from the message. Unknown ships are ignored.
+            guard state == .waitingRoom || state == .preparing, let id = playerByPeer[peer], let ship = Ship(rawValue: raw),
+                  let index = players.firstIndex(where: { $0.id == id }) else { return }
+            players[index].ship = ship.rawValue
+            roomChanged()
         case .welcome, .refused, .room, .pong, .prepare, .excluded, .go, .positions, .results, .backToRoom:
             break   // messages for guests
         }
@@ -648,7 +672,7 @@ final class VersusSession {
         case .backToRoom(let notice):
             guard raceID != nil, hostGone == nil else { return }
             returnToRoom(notice: notice)
-        case .hello, .ping, .ready, .position:
+        case .hello, .ping, .ready, .position, .ship:
             break   // messages for the host
         }
     }
@@ -824,7 +848,13 @@ final class VersusSession {
             setState(.results)
             return
         }
-        racePlayers = racePlayers.filter { flying.contains($0.slot) }
+        // The prepare list can be older than a ship change: the room message always comes before go.
+        racePlayers = racePlayers.filter { flying.contains($0.slot) }.map { racer in
+            guard let current = players.first(where: { $0.id == racer.id }) else { return racer }
+            var updated = racer
+            updated.ship = current.ship
+            return updated
+        }
         setState(.racing)
         raceSceneActive = true
         display?.startVersusRace(course: course, startAt: localStart, opponents: opponents(of: racePlayers))
@@ -889,6 +919,7 @@ final class VersusSession {
         }
         rows = VersusRanking.sorted(clean)
         raceOver = over
+        checkPrize(rows: clean, over: over)
         let flying = clean.filter { $0.status == .flying }.count
         if raceSceneActive { display?.setFlying(flying, of: clean.count) }
         guard !isHost else { return }
@@ -899,6 +930,17 @@ final class VersusSession {
             case .flying: break
             }
         }
+    }
+
+    /// The prize for winning: TALON, once. Host and guests both come here, with the rows that were checked.
+    private func checkPrize(rows checked: [VersusResultRow], over: Bool) {
+        guard over, hostGone == nil, wonShip == nil,
+              let mine = checked.first(where: { $0.slot == mySlot }),
+              mine.place == 1, mine.meters > 0, mine.status == .finished || mine.status == .out else { return }
+        let others = checked.filter { $0.slot != mySlot }
+        guard !others.isEmpty,
+              mine.status == .finished || others.contains(where: { $0.status != .gone }) else { return }
+        if Ship.addWon(.talon) { wonShip = .talon }
     }
 
     // MARK: - The race: the end
@@ -941,6 +983,7 @@ final class VersusSession {
         raceOver = false
         raceNotice = nil
         hostGone = nil
+        wonShip = nil
         racePlayers = []
         myResult = nil
         raceMeters = 0
