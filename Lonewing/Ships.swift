@@ -4,7 +4,7 @@ import CoreGraphics
 /// The ships the player can choose from. To add one, give it a vector outline in `outline`,
 /// or drop a PNG (nose pointing right) into the project and return its name from `textureName`.
 enum Ship: String, CaseIterable {
-    case manta, dart, kite, flatKite, stinger, pincer, pike, raven, talon, oldFriend   // the order of the select ship menu
+    case manta, dart, kite, flatKite, stinger, pincer, pike, raven, chevron, talon, oldFriend   // the order of the select ship menu
 
     var title: String {
         switch self {
@@ -17,6 +17,7 @@ enum Ship: String, CaseIterable {
         case .pincer: return "PINCER"
         case .pike: return "PIKE"
         case .raven: return "RAVEN"
+        case .chevron: return "CHEVRON"
         case .oldFriend: return "OLD FRIEND"
         }
     }
@@ -97,6 +98,11 @@ enum Ship: String, CaseIterable {
                     CGPoint(x: -8, y: 5), CGPoint(x: -10.5, y: 4.2), CGPoint(x: -10.5, y: -4.2),
                     CGPoint(x: -8, y: -5), CGPoint(x: -5, y: -13), CGPoint(x: -3.2, y: -13),
                     CGPoint(x: 5.4, y: -4.6), CGPoint(x: 10, y: -2.6)]
+        case .chevron:
+            // A chevron with a flat nose, cut wing tips, and an open V at the back.
+            return [CGPoint(x: 11, y: 2.6), CGPoint(x: -5.2, y: 11.5), CGPoint(x: -9.3, y: 11.3), CGPoint(x: -11.5, y: 7.5),
+                    CGPoint(x: -5.5, y: 0), CGPoint(x: -11.5, y: -7.5), CGPoint(x: -9.3, y: -11.3),
+                    CGPoint(x: -5.2, y: -11.5), CGPoint(x: 11, y: -2.6)]
         case .oldFriend:
             // A cone with a flat nose, and a grey engine block that gets narrower to the back.
             return [CGPoint(x: 10.5, y: 4.2), CGPoint(x: -5.5, y: 10.5), CGPoint(x: -9, y: 10.5), CGPoint(x: -12.3, y: 7),
@@ -127,6 +133,62 @@ enum Ship: String, CaseIterable {
             return outline
         }
     }
+
+    /// One panel of the band. The band goes all the way around the hull, like the paint on a barrel. The angles
+    /// are in degrees around the hull: 0 is toward the player, 90 is the upper edge, 180 is the far side.
+    struct BandPanel {
+        let from: CGFloat, to: CGFloat
+        let color: UInt32                // 0xRRGGBB
+        var rearColor: UInt32? = nil     // a second shade in the rear part of the panel
+        var rearStart: CGFloat = 1       // where that part starts (0 = front edge of the band, 1 = rear edge)
+    }
+
+    /// The band of CHEVRON. The narrow dark red panels at 0 and 180 degrees are the easiest to follow.
+    static let bandPanels: [BandPanel] = [
+        BandPanel(from: -4, to: 4, color: 0xA83A2E),
+        BandPanel(from: 4, to: 28, color: 0xF7BFA8, rearColor: 0xEFA58D, rearStart: 0.69),
+        BandPanel(from: 28, to: 75, color: 0xEA8468),
+        BandPanel(from: 75, to: 120, color: 0xD9533E, rearColor: 0xE4705A, rearStart: 0.6),
+        BandPanel(from: 120, to: 176, color: 0xF3B29A, rearColor: 0xE98F80, rearStart: 0.45),
+        BandPanel(from: 176, to: 184, color: 0xA83A2E),
+        BandPanel(from: 184, to: 228, color: 0xF7BFA8, rearColor: 0xEA8468, rearStart: 0.55),
+        BandPanel(from: 228, to: 270, color: 0xD9533E),
+        BandPanel(from: 270, to: 301, color: 0xEFA58D),
+        BandPanel(from: 301, to: 332, color: 0xE98F80, rearColor: 0xD9533E, rearStart: 0.45),
+        BandPanel(from: 332, to: 356, color: 0xE4705A, rearColor: 0xEC957D, rearStart: 0.66),
+    ]
+
+    /// A dark edge along the lower wing (shadow). It does not roll.
+    static let bandEdge: (color: UInt32, points: [CGPoint]) = (0xA04C44, [CGPoint(x: 3.93, y: -5.1), CGPoint(x: 3.6, y: -6.66), CGPoint(x: -3.4, y: -10.51), CGPoint(x: -3.2, y: -9.05)])
+
+    /// A ship with a band has no grey back section and no dark line.
+    var hasBand: Bool { self == .chevron }
+
+    /// The part of a panel that faces the player, or nil if it is on the far side. `phase` is the roll in radians.
+    /// `start` and `end` are the share of the band's length (0 = front edge, 1 = rear edge).
+    /// All points are inside the hull, so the band needs no clipping.
+    static func bandPath(from: CGFloat, to: CGFloat, start: CGFloat, end: CGFloat, phase: CGFloat, scale: CGFloat) -> CGPath? {
+        var low = from * .pi / 180 + phase, high = to * .pi / 180 + phase
+        let turns = ((low + high) / 2 / (2 * .pi)).rounded() * 2 * .pi
+        low = max(low - turns, -.pi / 2)
+        high = min(high - turns, .pi / 2)
+        guard high - low > 0.001 else { return nil }
+        // The band has a bend in the middle of the ship, so a panel there needs a corner at 0.
+        let angles: [CGFloat] = low < 0 && high > 0 ? [low, 0, high] : [low, high]
+        func point(_ angle: CGFloat, _ share: CGFloat) -> CGPoint {
+            let s = sin(angle)
+            let frontX = 5 - 1.4 * abs(s), frontY = 6.66 * s
+            let rearX = -2 - 1.4 * abs(s), rearY = 10.51 * s
+            return CGPoint(x: (frontX + (rearX - frontX) * share) * scale, y: (frontY + (rearY - frontY) * share) * scale)
+        }
+        let path = CGMutablePath()
+        path.addLines(between: angles.map { point($0, start) } + angles.reversed().map { point($0, end) })
+        path.closeSubpath()
+        return path
+    }
+
+    /// False for a ship without the round cockpit window.
+    var hasWindow: Bool { self != .chevron }
 
     /// Where the round cockpit window sits along the hull (x, in points at scale 1).
     var windowX: CGFloat {

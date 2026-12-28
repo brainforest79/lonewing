@@ -234,10 +234,14 @@ struct VersusView: View {
                 Text(race.hostName)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Text(levelTitle)
-                    .foregroundStyle(.white.opacity(joinable ? 0.7 : 0.35))
-                Text("\(race.players) / \(versusMaxPlayers)")
-                    .frame(minWidth: 52, alignment: .trailing)
+                if race.version != versusProtocolVersion {
+                    Text("OTHER VERSION")
+                } else {
+                    Text(levelTitle)
+                        .foregroundStyle(.white.opacity(joinable ? 0.7 : 0.35))
+                    Text("\(race.players) / \(versusMaxPlayers)")
+                        .frame(minWidth: 52, alignment: .trailing)
+                }
             }
             .font(.system(size: 13, weight: .bold, design: .monospaced))
             .foregroundStyle(joinable ? neon : Color.white.opacity(0.35))   // full or racing: gray
@@ -273,6 +277,11 @@ struct VersusView: View {
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
+                    #if DEBUG
+                    Text("LINKS \(session.linkCount) / \(session.linkTarget)")
+                        .font(.system(size: 9, weight: .regular, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.4))
+                    #endif
                 }
                 .frame(maxWidth: .infinity)
 
@@ -305,10 +314,15 @@ struct VersusView: View {
                     .foregroundStyle(color)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                Text(slot == 0 ? "HOST" : " ")
+                // Below the name: HOST, or CONNECTING until this player is connected to all the others.
+                let isHostTile = player.id == session.hostID
+                let connecting = !isHostTile && !session.connectedIDs.contains(player.id)
+                Text(isHostTile ? "HOST" : (connecting ? "CONNECTING" : " "))
                     .font(.system(size: 9, weight: .regular, design: .monospaced))
-                    .tracking(2)
-                    .foregroundStyle(.white.opacity(0.7))
+                    .tracking(connecting ? 1 : 2)
+                    .foregroundStyle(connecting ? Color(red: 1, green: 0.55, blue: 0.1) : .white.opacity(0.7))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
             } else {
                 Text("—")
                     .font(.system(size: 16, design: .monospaced))
@@ -336,7 +350,7 @@ struct VersusView: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(player.map { "\($0.name)\(slot == 0 ? ", host" : "")" } ?? "Open place")
+        .accessibilityLabel(player.map { "\($0.name)\($0.id == session.hostID ? ", host" : "")" } ?? "Open place")
         .contentShape(Rectangle())
         .modifier(OwnTileButton(isMine: isMine, label: player.map { "\($0.name), \((Ship(rawValue: $0.ship) ?? .manta).title), change ship" } ?? "") {
             showShips = true
@@ -525,13 +539,12 @@ extension VersusView {
     }
 
     private var resultsTitle: String {
-        if let gone = session.hostGone { return gone }
-        return session.raceOver ? "RESULTS" : "RACE IN PROGRESS"
+        session.raceOver ? "RESULTS" : "RACE IN PROGRESS"
     }
 
     /// The winner (or the winners that share the first place), big and in their colors.
     private var winnerText: AnyView? {
-        guard session.raceOver, session.hostGone == nil else { return nil }
+        guard session.raceOver else { return nil }
         let winners = session.rows.filter { $0.place == 1 && $0.status != .flying }
         guard !winners.isEmpty else { return nil }
         return AnyView(
@@ -609,11 +622,11 @@ extension VersusView {
 
     @ViewBuilder
     private var resultsFooter: some View {
-        if session.hostGone != nil {
-            EmptyView()   // only LEAVE
-        } else if session.raceOver {
+        if session.raceOver {
             if session.isHost {
                 neonButton("RACE AGAIN") { session.raceAgain() }
+            } else if session.hostID == nil {
+                EmptyView()   // there is no host any more: only LEAVE
             } else {
                 Text("WAITING FOR THE HOST")
                     .font(.system(size: 12, weight: .bold, design: .monospaced))

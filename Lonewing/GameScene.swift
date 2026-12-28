@@ -1650,6 +1650,8 @@ final class GameScene: SKScene {
 
     /// Clipped to the hull outline: a grey back section plus a thin dark line where it meets the front.
     private let hullSplit = SKCropNode()
+    /// The rolling band of CHEVRON (nil for the other ships).
+    private var shipBand: ShipBand?
 
     private func updateHullSplit(for selected: Ship) {
         let outline = selected.path(scale: 1)
@@ -1661,6 +1663,16 @@ final class GameScene: SKScene {
         mask.strokeColor = .clear
         hullSplit.maskNode = mask
         hullSplit.removeAllChildren()
+        shipBand = nil
+
+        if selected.hasBand {
+            // A ship with a band has no grey section and no dark line.
+            let band = ShipBand(scale: 1)
+            band.update(phase: bandRolls ? windowPhase : 0)
+            shipBand = band
+            hullSplit.addChild(band)
+            return
+        }
 
         let back = SKSpriteNode(color: UIColor(white: 0.62, alpha: 1),
                                 size: CGSize(width: splitX - bounds.minX + 2, height: bounds.height + 4))
@@ -1680,6 +1692,7 @@ final class GameScene: SKScene {
     private let windowRadius: CGFloat = 2.6
     private var windowX: CGFloat = 2.5
     private let windowSpinRate: CGFloat = 0.025   // radians per point of vertical travel
+    private let bandRolls = true                  // false: the band of CHEVRON does not move
     /// Clipped to the hull outline, so the window never sticks out past the edge.
     private let windowCrop = SKCropNode()
     private let windowNode = SKNode()
@@ -1709,6 +1722,7 @@ final class GameScene: SKScene {
         mask.fillColor = .white
         mask.strokeColor = .clear
         windowCrop.maskNode = mask
+        windowCrop.isHidden = !selected.hasWindow
         windowX = selected.windowX
         windowTravel = max(0, selected.halfHeight(at: windowX) - 0.5)
         updateWindow()
@@ -1733,6 +1747,11 @@ final class GameScene: SKScene {
         let shape = SKShapeNode(path: ship.path(scale: 3.2))
         shape.fillColor = .white
         shape.strokeColor = .clear
+        if ship.hasBand {
+            let band = ShipBand(scale: 3.2)
+            band.zPosition = 1
+            shape.addChild(band)
+        }
         return shape
     }
 
@@ -1766,7 +1785,7 @@ final class GameScene: SKScene {
             preview.name = "preview"
             let label = SKLabelNode()
             label.name = "title"
-            label.attributedText = spaced(ship.title, size: 11, weight: .regular)
+            label.attributedText = spaced(ship.title, size: 13, weight: .regular)
             label.verticalAlignmentMode = .top
             label.position = CGPoint(x: 0, y: -66)
             node.addChild(frame)
@@ -4023,6 +4042,7 @@ final class GameScene: SKScene {
                 windowPhase += (rest - windowPhase) * min(1, dt * 6)
             }
             updateWindow()
+            shipBand?.update(phase: bandRolls ? windowPhase : 0)
             if state == .playing {
                 // Full pitch shift at about 1.5 screen heights per second.
                 MusicPlayer.shared.updateThrusters(intensity: Float(shipVelocityY / (size.height * 1.5)))
@@ -5664,8 +5684,8 @@ extension GameScene: VersusRaceDisplay {
                 musicTime = t < 0 ? t + duration : t
             }
             reportTimer += dt
-            if reportTimer >= 1.0 / 30 {
-                reportTimer = reportTimer.truncatingRemainder(dividingBy: 1.0 / 30)
+            if reportTimer >= 1.0 / 20 {
+                reportTimer = reportTimer.truncatingRemainder(dividingBy: 1.0 / 20)
                 raceReporter?.raceFrame(runTime: Double(runTime), y: Double(ship.position.y), hits: versusHits)
             }
         } else {
@@ -5826,5 +5846,61 @@ extension GameScene: VersusRaceDisplay {
         leaveFixedPlayArea()
         resetGame()
         MusicPlayer.shared.lobby()
+    }
+}
+
+
+/// The band of CHEVRON: one shape node per panel (and per rear part), made once. Only the paths change.
+final class ShipBand: SKNode {
+    private struct Piece {
+        let node: SKShapeNode
+        let from: CGFloat, to: CGFloat, start: CGFloat
+    }
+    private var pieces: [Piece] = []
+    private let scaleFactor: CGFloat
+    private var lastPhase: CGFloat?
+
+    init(scale: CGFloat) {
+        scaleFactor = scale
+        super.init()
+        func color(_ hex: UInt32) -> UIColor {
+            UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                    blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        }
+        func makeNode(_ hex: UInt32) -> SKShapeNode {
+            let node = SKShapeNode()
+            node.fillColor = color(hex)
+            node.strokeColor = .clear
+            node.lineWidth = 0
+            node.zPosition = CGFloat(children.count + 1) * 0.01
+            addChild(node)
+            return node
+        }
+        for panel in Ship.bandPanels {
+            pieces.append(Piece(node: makeNode(panel.color), from: panel.from, to: panel.to, start: 0))
+            if let rear = panel.rearColor {
+                pieces.append(Piece(node: makeNode(rear), from: panel.from, to: panel.to, start: panel.rearStart))
+            }
+        }
+        let edge = makeNode(Ship.bandEdge.color)
+        let path = CGMutablePath()
+        path.addLines(between: Ship.bandEdge.points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) })
+        path.closeSubpath()
+        edge.path = path
+        update(phase: 0)
+    }
+
+    required init?(coder aDecoder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Rolls the band to `phase` (radians). Does nothing if the phase barely changed.
+    func update(phase: CGFloat) {
+        if let last = lastPhase, abs(phase - last) < 0.002 { return }
+        lastPhase = phase
+        for piece in pieces {
+            let path = Ship.bandPath(from: piece.from, to: piece.to, start: piece.start, end: 1,
+                                     phase: phase, scale: scaleFactor)
+            piece.node.path = path
+            piece.node.isHidden = path == nil
+        }
     }
 }

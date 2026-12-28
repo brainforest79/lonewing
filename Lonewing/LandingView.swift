@@ -173,7 +173,7 @@ struct SplashView: View {
 }
 
 /// The lobby: pick a mode on the route and tap to play, with
-/// settings (top left) and about (top right).
+/// back (top left) and settings and about (top right).
 struct LandingView: View {
     /// Starts the game in the mode picked on the route or by swiping.
     let onPlay: (GameMode) -> Void
@@ -183,6 +183,8 @@ struct LandingView: View {
     let onScores: () -> Void
     /// Opens the about screen (drawn by the scene).
     let onAbout: () -> Void
+    /// Goes back to the first screen (title, PLAY and VERSUS).
+    let onBack: () -> Void
     /// DEBUG menu: starts a seeded (Versus) run in a level with a seed.
     var onSeededRun: ((GameMode, UInt64) -> Void)? = nil
 
@@ -284,11 +286,12 @@ struct LandingView: View {
                 // Corner icons
                 VStack {
                     HStack {
-                        cornerButton(label: "Settings", action: onSettings) { SettingsIcon() }
+                        cornerButton(label: "Back", action: onBack) { BackIcon() }
                         cornerButton(label: "Journey", action: { showJourney = true }) { JourneyIcon() }
                         cornerButton(label: "High scores", action: onScores) { ScoresIcon() }
                         cornerButton(label: "Medals", action: { showMedals = true }) { MedalsIcon() }
                         Spacer()
+                        cornerButton(label: "Settings", action: onSettings) { SettingsIcon() }
                         cornerButton(label: "About", action: onAbout) { AboutIcon() }
                     }
                     Spacer()
@@ -2404,6 +2407,25 @@ private struct MedalsIcon: View {
     }
 }
 
+/// The back button icon: a square with the same left chevron as the lobby button on the crash screen
+/// (11 points wide, 22 high, centered).
+private struct BackIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let shading = GraphicsContext.Shading.foreground
+            context.stroke(Path(CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)),
+                           with: shading, lineWidth: 2)
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            var chevron = Path()
+            chevron.move(to: CGPoint(x: center.x + 5, y: center.y - 11))
+            chevron.addLine(to: CGPoint(x: center.x - 6, y: center.y))
+            chevron.addLine(to: CGPoint(x: center.x + 5, y: center.y + 11))
+            context.stroke(chevron, with: shading, lineWidth: 2)
+        }
+        .frame(width: 44, height: 44)   // same size as the other icons
+    }
+}
+
 /// The about button icon: an "i" in a square box.
 private struct AboutIcon: View {
     var body: some View {
@@ -2417,10 +2439,10 @@ private struct AboutIcon: View {
 }
 
 #Preview {
-    LandingView(onPlay: { _ in }, onSettings: {}, onScores: {}, onAbout: {})
+    LandingView(onPlay: { _ in }, onSettings: {}, onScores: {}, onAbout: {}, onBack: {})
 }
 
 /// The smallest supported screen (landscape): everything must fit and stay clear of the corner icons.
 #Preview("568 x 320", traits: .fixedLayout(width: 568, height: 320)) {
-    LandingView(onPlay: { _ in }, onSettings: {}, onScores: {}, onAbout: {})
+    LandingView(onPlay: { _ in }, onSettings: {}, onScores: {}, onAbout: {}, onBack: {})
 }

@@ -80,6 +80,12 @@ struct GameContainerView: View {
                     showLanding = false
                     scene.onAboutClosed = { showLanding = true }
                     scene.openAbout()
+                }, onBack: {
+                    // Back to the first screen, where PLAY and VERSUS are.
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        showLanding = false
+                        showSplash = true
+                    }
                 }, onSeededRun: { mode, seed in
                     scene.leaveLanding(mode: mode, seed: seed)
                     withAnimation(.easeOut(duration: 0.25)) { showLanding = false }

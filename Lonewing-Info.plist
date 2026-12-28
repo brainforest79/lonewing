@@ -5,6 +5,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_lonewing._tcp</string>
+		<string>_lonewing-peer._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Lonewing uses your Wi-Fi to find players near you for Versus races.</string>

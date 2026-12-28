@@ -54,12 +54,13 @@ struct VersusResultRow: Codable, Equatable, Identifiable {
 }
 
 enum VersusExclusion: String, Codable {
-    case version, notReady
+    case version, notReady, notConnected
 
     var text: String {
         switch self {
         case .version: "DIFFERENT GAME VERSION"
         case .notReady: "NOT READY"
+        case .notConnected: "NOT CONNECTED TO ALL"
         }
     }
 }
@@ -72,14 +73,6 @@ enum VersusRoomNotice: String, Codable {
         case .notEnoughPlayers: "NOT ENOUGH PLAYERS"
         }
     }
-}
-
-/// One position of a player in the race: the run time of the sender, the height, and the hits so far.
-struct VersusPosition: Codable, Equatable {
-    var slot: Int
-    var runTime: Double
-    var y: Double
-    var hits: Int
 }
 
 /// What the host knows of one player in the race.
