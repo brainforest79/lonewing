@@ -12,6 +12,8 @@ struct MedalsView: View {
 
     /// Read when the screen opens, never while it is drawn.
     @State private var earned: Set<Medal> = []
+    /// Medals earned since the player last opened this screen: they show a NEW tag during this visit.
+    @State private var unseen: Set<Medal> = []
     /// The best distance (meters) of each level.
     @State private var bests: [GameMode: Int] = [:]
     /// The logbook totals, for the progress of the medals that are not earned yet.
@@ -42,6 +44,8 @@ struct MedalsView: View {
         .onTapGesture {}
         .onAppear {
             earned = MedalStore.shared.earned
+            unseen = MedalStore.shared.unseen
+            MedalStore.shared.markAllSeen()   // the tags stay for this visit only
             var loaded: [GameMode: Int] = [:]
             for level in GameMode.levels {
                 if let key = level.bestKey { loaded[level] = UserDefaults.standard.integer(forKey: key) }
@@ -118,8 +122,20 @@ struct MedalsView: View {
         let isHidden = medal.group == .secrets && !isEarned
         let title = isHidden ? "???" : medal.title
         let rule = isHidden ? (medal.hint ?? "") : medal.rule
+        let isNew = unseen.contains(medal) && isEarned
         return VStack(spacing: 5) {
             picture(medal, isEarned: isEarned)
+                .overlay(alignment: .topTrailing) {
+                    if isNew {
+                        Text("NEW")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .background(gold)
+                            .offset(x: 10, y: -2)
+                    }
+                }
                 .accessibilityHidden(isHidden)   // VoiceOver reads only "???" and the hint
             Text(title)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -144,7 +160,7 @@ struct MedalsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .top)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(isEarned ? "Earned" : "Not earned")
+        .accessibilityValue(isNew ? "Earned, new" : (isEarned ? "Earned" : "Not earned"))
     }
 
     /// The progress in gold below the rule, rounded down: "37 / 100", "41,250 / 100,000 LY", "3 / 8".

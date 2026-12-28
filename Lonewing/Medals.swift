@@ -278,21 +278,37 @@ final class MedalStore {
     static let shared = MedalStore()
     static let key = "medals.earned"
 
+    /// Medals that were earned in a run and that the player has not seen on the medal screen yet ("medals.unseen").
+    static let unseenKey = "medals.unseen"
+
     private(set) var earned: Set<Medal>
+    private(set) var unseen: Set<Medal>
 
     private init() {
         let saved = UserDefaults.standard.stringArray(forKey: MedalStore.key) ?? []
         earned = Set(saved.compactMap { Medal(rawValue: $0) })
+        let unseenSaved = UserDefaults.standard.stringArray(forKey: MedalStore.unseenKey) ?? []
+        unseen = Set(unseenSaved.compactMap { Medal(rawValue: $0) }).intersection(earned)
     }
 
     func has(_ medal: Medal) -> Bool { earned.contains(medal) }
 
-    /// Returns true when the medal is new (and then saves).
+    /// Returns true when the medal is new (and then saves). A new medal also counts as unseen until the medal
+    /// screen has shown it.
     @discardableResult
     func award(_ medal: Medal) -> Bool {
         guard earned.insert(medal).inserted else { return false }
+        unseen.insert(medal)
         save()
+        saveUnseen()
         return true
+    }
+
+    /// The medal screen has been opened: nothing is new any more.
+    func markAllSeen() {
+        guard !unseen.isEmpty else { return }
+        unseen.removeAll()
+        saveUnseen()
     }
 
     /// At the start of the app: the medals that the saved results already deserve (no message).
@@ -342,7 +358,14 @@ final class MedalStore {
     /// RESET SCORE in the debug menu: all medals go, in memory too.
     func reset() {
         earned.removeAll()
+        unseen.removeAll()
         UserDefaults.standard.removeObject(forKey: MedalStore.key)
+        UserDefaults.standard.removeObject(forKey: MedalStore.unseenKey)
+    }
+
+    private func saveUnseen() {
+        let raw = Medal.allCases.filter { unseen.contains($0) }.map(\.rawValue)
+        UserDefaults.standard.set(raw, forKey: MedalStore.unseenKey)
     }
 
     private func save() {

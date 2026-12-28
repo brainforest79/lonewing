@@ -192,7 +192,7 @@ func journeyPercent(_ lightYears: Double) -> Int {
 /// Real places in space, in light-years from home. The name shows when the ship passes it.
 let journeyPlaces: [(lightYears: Double, name: String)] = [
     (4.2, "PROXIMA CENTAURI"), (25, "VEGA"), (66, "ALDEBARAN"), (153, "HYADES"), (250, "SPICA"),
-    (444, "PLEIADES"), (650, "HELIX NEBULA"), (980, "PTOLEMY CLUSTER"), (1267, "ORION NEBULA"),
+    (444, "PLEIADES"), (550, "ANTARES"), (650, "HELIX NEBULA"), (980, "PTOLEMY CLUSTER"), (1267, "ORION NEBULA"),
     (1800, "KEPLER-452B"), (2570, "RING NEBULA"), (4000, "BUTTERFLY NEBULA"), (5200, "LAGOON NEBULA"),
     (6500, "CRAB NEBULA"), (7500, "CARINA NEBULA"), (10000, "MESSIER 22"), (11000, "CASSIOPEIA A"),
     (13000, "MESSIER 71"), (15000, "MESSIER 10"), (16700, "47 TUCANAE"), (17000, "OMEGA CENTAURI"),
@@ -421,6 +421,7 @@ final class GameScene: SKScene {
     private var crashLightFrom: CGFloat = 1
     private var crashLightTimer: CGFloat = 0
     private let darkness = SKSpriteNode(color: .black, size: .zero)
+    private let moonShade = SKSpriteNode(color: .black, size: .zero)   // slightly darker world at a dark moon (see updateMoon)
 
     /// Distance from the ship to the right edge, per time between two lights.
     private var blackoutSpeedBase: CGFloat {
@@ -650,6 +651,127 @@ final class GameScene: SKScene {
     }
     private var drifters: [Drifter] = []
     private var squaresShown = BackgroundStyle.showsSquares
+
+    // The sun (background element `.sun`). All values in one place; sizes are fractions of the scene size.
+    private let sunDiameter: CGFloat = 0.37        // of the scene height
+    private let sunCenterY: CGFloat = 0.55         // of the scene height
+    private let sunStartX: CGFloat = 0.75          // of the scene width
+    private let sunSpeedFactor: CGFloat = 0.02     // fraction of the scroll speed
+    private let sunVerticalFactor: CGFloat = 0.015 // how much it follows the ship's height
+    private let sunZ: CGFloat = -0.75              // behind the ridges (-0.5 and up)
+    // The light over the rocks: a second disc at the sun's position, above the rock fill (3), below the orange
+    // line of a large rock (3.2) and the "!" (3.3). On the sun it is invisible; on a rock it makes a pale circle.
+    private let sunLightRatio: CGFloat = 0.565     // of the sun's diameter
+    private let sunLightAlpha: CGFloat = 0.6
+    private let sunLightZ: CGFloat = 3.1
+    private var sunNode: SKSpriteNode?
+    private var sunLight: SKSpriteNode?
+    private var sunShown = BackgroundElement.sun.isShown
+    private var wallHue: CGFloat = 0               // the hue of the wall fill (set in updateColors)
+    private var shipCover: CGFloat = -1            // the cover last applied to the ship's edge (-1: not applied yet)
+    private var sunCover: CGFloat = 0              // how much of the ship is in front of the sun
+    private var solarEclipseCover: CGFloat = 0     // the same for the solar eclipse
+
+    // The solar eclipse (background element `.solarEclipse`; NOT the level ECLIPSE). D = diameter, R = D / 2,
+    // W = scene width. Everything moves from the parent's x position, so there is no timer and no saved state.
+    private let solarEclipseDiameter: CGFloat = 0.42      // D, of the scene height
+    private let solarEclipseCenterY: CGFloat = 0.55       // of the scene height
+    private let solarEclipseStartX: CGFloat = 0.72        // of W
+    private let solarEclipseSpeedFactor: CGFloat = 0.02   // fraction of the scroll speed
+    private let solarEclipseVerticalFactor: CGFloat = 0.015
+    private let solarEclipseZ: CGFloat = -0.765
+    private let solarEclipseFullA: CGFloat = 0.585        // of W: the sun is fully covered between a and b
+    private let solarEclipseFullB: CGFloat = 0.515        // of W
+    private let solarEclipseSlide: CGFloat = 0.11         // of W: the moon's way in and out
+    private let solarEclipseAngle: CGFloat = 0.35         // radians: the moon's line (y up), from the upper right
+    private var solarEclipseNode: SKSpriteNode?           // the parent: a white disc
+    private var solarEclipseOuter: SKSpriteNode?          // outer pale ring
+    private var solarEclipseInner: SKSpriteNode?          // inner pale ring
+    private var solarEclipseMoon: SKSpriteNode?
+    private var solarEclipseDiamond: SKSpriteNode?
+    private var solarEclipseShown = BackgroundElement.solarEclipse.isShown
+
+    // The moon (background element `.moon`). Sizes are fractions of the scene size (H = height, W = width).
+    private let moonDiameter: CGFloat = 0.93         // of H
+    private let moonCenterY: CGFloat = 0.278         // of H (the lower part is below the screen)
+    private let moonStartX: CGFloat = 0.75           // of W
+    private let moonSpeedFactor: CGFloat = 0.010     // fraction of the scroll speed
+    private let moonVerticalFactor: CGFloat = 0.01
+    private let moonZClassic: CGFloat = -0.85        // behind the drifting squares (-0.8), in front of the light beams (-0.9)
+    private let moonZOther: CGFloat = -0.78          // in front of the stars of the night sky (-0.8)
+    private let moonLightTilt: CGFloat = -20 * .pi / 180   // zRotation of the light part
+    private let moonPhaseStartX: CGFloat = 0.80      // of W: the phase is 0 (dark) at this x ...
+    private let moonPhaseLength: CGFloat = 0.60      // of W: ... and a full cycle later it is 0 again
+    private let moonShadeMost: CGFloat = 0.22        // the most shade at a dark moon
+    private let moonShadeMostNight: CGFloat = 0.12   // the same in the night sky (already dark)
+    private let moonShadeFade: CGFloat = 0.20        // of W: the shade fades in/out this far from the screen edges
+    private var moonNode: SKSpriteNode?
+    private var moonLight: SKShapeNode?
+    private var moonShown = BackgroundElement.moon.isShown
+
+    // The star Antares (background element `.antares`). H = scene height, W = scene width, r = radius of the star.
+    // It is NOT a drifter: its x comes from the distance, so it passes one time, at the place ANTARES.
+    private let antaresDiameter: CGFloat = 1.25         // of H
+    private let antaresCenterY: CGFloat = 0.52          // of H
+    private let antaresVerticalFactor: CGFloat = 0.015  // how much it follows the ship's height
+    private let antaresZ: CGFloat = -0.776
+    private let antaresMiddleX: CGFloat = 0.45          // of W: where it is when the ship is at the place
+    private let antaresPerMeter: CGFloat = 0.0022       // of W for each meter of distance to the place
+    private let antaresGasPulse: CGFloat = 0.015        // the gas discs get this much larger and smaller ...
+    private let antaresGasRate: CGFloat = 0.035         // ... with this rate (per meter of distance)
+    // The nine shapes on the star: a small simulation, only for the look (units of r).
+    private let antaresBlobSpeed = 0.018                // r per second
+    private let antaresBlobEdge = 0.74                  // the circle the shapes stay inside
+    private let antaresBlobGap = 0.008                  // the gap between two shapes
+    private let antaresBlobPush = 0.5
+    private struct AntaresBlob {
+        let start: SIMD2<Double>      // the position at the start
+        var c: SIMD2<Double>          // position (from the center of the innermost circle)
+        var v: SIMD2<Double>
+        var angle: Double
+        let rx: Double, ry: Double, p: Double, heading: Double, spin: Double
+        let radius: Double            // sqrt(rx * ry)
+        let node: SKShapeNode
+    }
+    private var antaresNode: SKSpriteNode?
+    private var antaresGas: [SKSpriteNode] = []
+    private var antaresBlobs: [AntaresBlob] = []
+    private var antaresShown = BackgroundElement.antares.isShown
+    private var antaresWasHidden = true     // the shapes start again when the star is shown again
+    private var antaresNear: CGFloat = 0    // 0...1: how red the world is (see updateColors)
+
+    // The Ring Nebula (background element `.ringNebula`). W, H = scene width and height. Not a drifter: its position
+    // comes from the distance of the run (D = points to the place), so it passes one time, at the place RING NEBULA.
+    private let ringNebulaX: CGFloat = 0.62             // of W: x when D = 0 ...
+    private let ringNebulaSpeed: CGFloat = 0.055        // ... and how much x follows D
+    private let ringNebulaY: CGFloat = 0.53             // of H
+    private let ringNebulaVerticalFactor: CGFloat = 0.015
+    private let ringNebulaZ: CGFloat = -0.79
+    private let ringNebulaTilt: CGFloat = 28 * .pi / 180  // zRotation of the disc ...
+    private let ringNebulaSquash: CGFloat = 0.77          // ... and its yScale: the ring is an ellipse
+    private var ringNode: SKNode?
+    private var ringSprites: [SKSpriteNode] = []          // 4 thread bands, then the squares (they turn slowly)
+    private var ringCenterStar: SKShapeNode?
+    private var ringNebulaShown = BackgroundElement.ringNebula.isShown
+    private var ringNebulaNear: CGFloat = 0               // 0...1: how much the sky has the color of the nebula
+    private var ringNebulaPreviewD: CGFloat?              // the preview in the state .ready: D, counted down by the scroll
+    private var ringNebulaCover: CGFloat = 0              // how much of the ship is in front of the ring
+
+    // The mothership (background element `.mothership`): the run starts inside a huge old wreck and leaves it.
+    // H = the scene height; a wall panel is `mothershipPanelWidth` H wide (W), the exit piece 0.86 H.
+    private let mothershipSpeedFactor: CGFloat = 0.6      // fraction of the scroll speed
+    private let mothershipVerticalFactor: CGFloat = 0.08  // how much it follows the ship's height
+    private let mothershipExitTime: CGFloat = 4.5         // run time (s) at which the exit edge is at the ship ...
+    private let mothershipPanelWidth: CGFloat = 1.4       // ... W = 1.4 H
+    private let mothershipZ: CGFloat = -0.05              // in front of the ridges and far elements, behind the walls (1)
+    private var mothershipShown = BackgroundElement.mothership.isShown
+    private var mothershipPanels: [SKSpriteNode] = []     // one for each panel type (A, B, C)
+    private var mothershipExit: SKSpriteNode?
+    private var mothershipHullX: CGFloat = 0              // x of the left edge of the exit piece
+    private var mothershipTypeOffset = 0                  // panel k has the type (k + offset) mod 3
+    private var mothershipGone = false                    // the exit piece is off the screen: all hidden until resetGame()
+    private var mothershipTextures: [SKTexture] = []      // drawn the first time it shows, and again when H changes
+    private var mothershipTexturesHeight: CGFloat = 0
     private let scoreLabel = SKLabelNode(fontNamed: "Menlo-Bold")
     private let bestLabel = SKLabelNode(fontNamed: "Menlo")
     private let streakLabel = SKLabelNode(fontNamed: "Menlo-Bold")   // Sprint: near misses in a row
@@ -1027,6 +1149,13 @@ final class GameScene: SKScene {
         darkness.zPosition = 3.5
         darkness.isHidden = true
         cam.addChild(darkness)
+
+        // Moon: a black layer that gets a little darker when the moon is dark. Above the background, walls, rocks
+        // and middle texts (so they all get darker together), below the missiles (3.55), ship (5) and HUD (100).
+        moonShade.zPosition = 3.4
+        moonShade.alpha = 0
+        moonShade.isHidden = true
+        cam.addChild(moonShade)
 
         // Eclipse: constant dark layer behind the walls (1) and rocks (3), in front of the background.
         eclipseDark.zPosition = 0
@@ -1500,6 +1629,7 @@ final class GameScene: SKScene {
         let shieldMargin: CGFloat = 4
         let shieldPath = selected.shieldPath(margin: shieldMargin)
         shield.path = shieldPath
+        shipCover = -1   // the edge colors are set again in the next updateSun()
         // The liquid fills the shape of the shield.
         shieldBounds = shieldPath.boundingBoxOfPath
         let liquidMask = SKShapeNode(path: shieldPath)
@@ -2478,6 +2608,45 @@ final class GameScene: SKScene {
                 squaresShown = BackgroundStyle.showsSquares
                 for drifter in drifters where drifter.isSquare { drifter.node.isHidden = !squaresShown }
             }
+            // Same for the sun: only isHidden changes (updateSun applies it to the sun and its light).
+            // The moon: only isHidden changes. Turned on, it starts at its place again (it may be off the screen).
+            if BackgroundElement.moon.isShown != moonShown {
+                moonShown = BackgroundElement.moon.isShown
+                moonNode?.isHidden = !moonShown
+                if moonShown { moonNode?.position.x = size.width * moonStartX }
+                updateMoon()   // the light part's path for the new position
+            }
+            // The mothership: only isHidden changes (updateMothership applies it); the textures are drawn the first time.
+            if BackgroundElement.mothership.isShown != mothershipShown {
+                mothershipShown = BackgroundElement.mothership.isShown
+                if mothershipShown { prepareMothershipTextures() }
+                for sprite in mothershipPanels + [mothershipExit].compactMap({ $0 }) {
+                    sprite.isHidden = !mothershipShown || mothershipGone
+                }
+            }
+            // Antares: updateAntares reads `antaresShown` (no UserDefaults in each frame).
+            antaresShown = BackgroundElement.antares.isShown
+            // The Ring Nebula: turned on, it goes past one time (the preview); turned off, it is gone.
+            if BackgroundElement.ringNebula.isShown != ringNebulaShown {
+                ringNebulaShown = BackgroundElement.ringNebula.isShown
+                if ringNebulaShown {
+                    prepareRingNebula()
+                    ringNebulaPreviewD = 0
+                } else {
+                    ringNebulaPreviewD = nil
+                }
+            }
+            if BackgroundElement.sun.isShown != sunShown {
+                sunShown = BackgroundElement.sun.isShown
+                sunNode?.isHidden = !sunShown || isEclipse
+                sunLight?.isHidden = !sunShown || isEclipse
+            }
+            // The solar eclipse: only isHidden changes. Turned on, it starts at its place again (it may be off the screen).
+            if BackgroundElement.solarEclipse.isShown != solarEclipseShown {
+                solarEclipseShown = BackgroundElement.solarEclipse.isShown
+                solarEclipseNode?.isHidden = !solarEclipseShown || isEclipse
+                if solarEclipseShown { solarEclipseNode?.position.x = size.width * solarEclipseStartX }
+            }
         }
         if trailConfig.style == .mixed {
             updateMixedTrail(dt: dt)
@@ -2548,6 +2717,7 @@ final class GameScene: SKScene {
         cam.position = CGPoint(x: size.width / 2, y: size.height / 2)
         flash.size = CGSize(width: size.width + 80, height: size.height + 80)
         darkness.size = flash.size
+        moonShade.size = flash.size
         eclipseDark.size = flash.size
         // The beam paths are made once per layout: long triangles from the nose to the right.
         let beamLength = 2 * size.width
@@ -2613,6 +2783,9 @@ final class GameScene: SKScene {
         resetSprintState()
         distance = 0
         runTime = 0
+        mothershipHullX = size.width + mothershipPanelWidth * size.height   // the ship starts inside the mothership
+        mothershipTypeOffset = 0
+        mothershipGone = false
         shake = 0
         edgeFlash = 0
         lastTouchY = nil
@@ -2705,6 +2878,8 @@ final class GameScene: SKScene {
         recNextMeter = 0
         recPrevDistance = distance
         recPrevY = ship.position.y
+        alignMothershipExit()
+        antaresWasHidden = true   // the shapes on the star start again with the run
     }
 
     // MARK: - Versus (seeded run)
@@ -3990,6 +4165,13 @@ final class GameScene: SKScene {
         updateEclipse()
         updateSpeedLines(speed: scrollSpeed, dt: dt)
         updateParallax(scrolled: scrolled)
+        updateMothership(scrolled: scrolled)
+        updateMoon()
+        updateAntares(dt: dt)
+        updateRingNebula(scrolled: scrolled)
+        updateSun()
+        updateSolarEclipse()
+        updateShipEdge()
         updateGoldenRecord(scrolled: scrolled, dt: dt)
         updateObstacles(scrolled: scrolled, dt: dt)
         updateMissiles(dt: dt)
@@ -5132,8 +5314,33 @@ final class GameScene: SKScene {
         parallaxLayers.removeAll()
         for drifter in drifters { drifter.node.removeFromParent() }
         drifters.removeAll()
+        sunLight?.removeFromParent()
+        sunLight = nil
+        sunNode = nil
+        solarEclipseNode = nil   // the parent is a drifter and was removed above; the parts go with it
+        solarEclipseOuter = nil
+        solarEclipseInner = nil
+        solarEclipseMoon = nil
+        solarEclipseDiamond = nil
+        ringNode?.removeFromParent()      // not a drifter: its sprites and stars go with it
+        ringNode = nil
+        ringSprites.removeAll()
+        ringCenterStar = nil
+        antaresNode?.removeFromParent()   // not a drifter: its shapes and gas discs go with it
+        antaresNode = nil
+        antaresGas.removeAll()
+        antaresBlobs.removeAll()
+        antaresWasHidden = true
+        moonNode = nil   // the disc is a drifter and was removed above; its light part goes with it
+        moonLight = nil
         backgroundStyle = BackgroundStyle.current
         squaresShown = BackgroundStyle.showsSquares
+        sunShown = BackgroundElement.sun.isShown
+        antaresShown = BackgroundElement.antares.isShown
+        ringNebulaShown = BackgroundElement.ringNebula.isShown
+        solarEclipseShown = BackgroundElement.solarEclipse.isShown
+        moonShown = BackgroundElement.moon.isShown
+        mothershipShown = BackgroundElement.mothership.isShown
         for line in speedLines { line.isHidden = backgroundStyle != .classic }
 
         // (speed factor, vertical factor, ridge height, brightness, wave counts)
@@ -5171,6 +5378,13 @@ final class GameScene: SKScene {
                                                     verticalFactor: spec.1, brightness: spec.3))
             }
         }
+
+        buildMothership()
+        buildSun()
+        buildRingNebula()
+        buildAntares()
+        buildMoon()
+        buildSolarEclipse()
 
         if backgroundStyle == .calm { return }
 
@@ -5239,6 +5453,705 @@ final class GameScene: SKScene {
             let factor = 0.12 + 0.5 * side / 30
             drifters.append(Drifter(node: square, speedFactor: factor, baseY: y, verticalFactor: factor * 0.3, isSquare: true))
         }
+    }
+
+    /// A flat white disc, drawn at `diameter` points with the scale of the device, so the edge is sharp.
+    private static func makeDiscTexture(diameter: CGFloat) -> SKTexture {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: CGSize(width: diameter, height: diameter), format: format).image { _ in
+            UIColor.white.setFill()
+            UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: diameter, height: diameter)).fill()
+        }
+        return SKTexture(image: image)
+    }
+
+    // MARK: - Ring Nebula
+
+    /// The nebula: a tilted, squashed disc with five turning sprites (four bands of threads and the small squares),
+    /// and a few stars that do not turn. Always created; the textures are drawn the first time it is shown.
+    /// No random numbers (see `RingNebulaArt`).
+    private func buildRingNebula() {
+        let h = size.height
+        let node = SKNode()
+        node.zPosition = ringNebulaZ
+        node.isHidden = true
+
+        // The parent makes the ellipse, so a turning sprite follows it.
+        let disc = SKNode()
+        disc.zRotation = ringNebulaTilt
+        disc.yScale = ringNebulaSquash
+        node.addChild(disc)
+        for (index, side) in RingNebulaArt.spriteSides.enumerated() {
+            let sprite = SKSpriteNode(color: .clear, size: CGSize(width: CGFloat(side) * h, height: CGFloat(side) * h))
+            sprite.zPosition = 0.001 * CGFloat(index)
+            disc.addChild(sprite)
+            ringSprites.append(sprite)
+        }
+
+        // A soft light behind the star in the middle, then the stars (white, 8 points, the first one straight up).
+        let glow = SKSpriteNode(texture: glowTexture, size: CGSize(width: 0.10 * h, height: 0.10 * h))
+        glow.color = UIColor(red: 0.75, green: 0.90, blue: 0.95, alpha: 1)
+        glow.colorBlendFactor = 1
+        glow.alpha = 0.35
+        glow.zPosition = 0.005
+        node.addChild(glow)
+        for (index, star) in RingNebulaArt.stars.enumerated() {
+            let radius = CGFloat(star.radius) * h
+            let path = CGMutablePath()
+            for k in 0..<8 {
+                let angle = CGFloat.pi / 2 + CGFloat(k) * CGFloat.pi / 4
+                let r = k % 2 == 0 ? radius : 0.22 * radius
+                let point = CGPoint(x: r * cos(angle), y: r * sin(angle))
+                if k == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            path.closeSubpath()
+            let shape = SKShapeNode(path: path)
+            shape.fillColor = .white
+            shape.strokeColor = .clear
+            shape.lineWidth = 0
+            shape.alpha = CGFloat(star.alpha)
+            shape.position = CGPoint(x: CGFloat(star.x) * h, y: CGFloat(star.y) * h)
+            shape.zPosition = 0.006
+            node.addChild(shape)
+            if index == 0 { ringCenterStar = shape }
+        }
+        addChild(node)
+        ringNode = node
+        if ringNebulaShown { prepareRingNebula() }
+    }
+
+    /// Draws the five textures the first time (and again when H changes) and gives them to the sprites.
+    private func prepareRingNebula() {
+        guard size.height > 1, ringSprites.count == 5 else { return }
+        let textures = RingNebulaArt.textures(height: size.height)
+        for (sprite, texture) in zip(ringSprites, textures) { sprite.texture = texture }
+    }
+
+    /// The position comes only from the distance (D = the points to the place), so there is no timer. Sets
+    /// `ringNebulaNear` for the colors of the sky and `ringNebulaCover` for the edge of the ship.
+    private func updateRingNebula(scrolled: CGFloat) {
+        ringNebulaCover = 0
+        guard let node = ringNode, ringSprites.count == 5 else { ringNebulaNear = 0; return }
+        func hide() {
+            node.isHidden = true
+            ringNebulaNear = 0
+        }
+        guard ringNebulaShown, mode != .sprint else {
+            ringNebulaPreviewD = nil
+            hide()
+            return
+        }
+        let d: CGFloat
+        if state == .ready {
+            // Only the preview (the toggle was just turned on) shows the nebula in this state.
+            guard let preview = ringNebulaPreviewD else { hide(); return }
+            d = preview - scrolled
+            ringNebulaPreviewD = d
+        } else {
+            ringNebulaPreviewD = nil
+            guard let ly = journeyPlaces.first(where: { $0.name == "RING NEBULA" })?.lightYears else { hide(); return }
+            d = (CGFloat(mode.meters(forLightYears: ly)) - distance) * metersPerPoint
+        }
+
+        let w = size.width, h = size.height
+        let x = ringNebulaX * w + ringNebulaSpeed * d
+        let y = ringNebulaY * h - ringNebulaVerticalFactor * (ship.position.y - h / 2)
+        let scale = 1 + 0.35 * (0.62 - x / w)
+        let time = -d / 900 + 12   // the slow turning; it stops in a pause, because the scroll stops
+
+        // The sky is ready before the nebula comes in.
+        func f(_ v: CGFloat) -> CGFloat {
+            let c = min(max(v, 0), 1)
+            return c * c * (3 - 2 * c)
+        }
+        ringNebulaNear = f((w + 1.1 * h - x) / (0.6 * h)) * f((x + 1.25 * h) / (0.6 * h))
+        if let preview = ringNebulaPreviewD, preview < 0, ringNebulaNear == 0, x < w / 2 {
+            ringNebulaPreviewD = nil   // the preview has passed on the left side
+        }
+
+        let hidden = x > w + 0.6 * h || x < -0.75 * h
+        node.isHidden = hidden
+        if hidden { return }
+        node.position = CGPoint(x: x, y: y)
+        node.setScale(scale)
+        for (sprite, turn) in zip(ringSprites, RingNebulaArt.turns) { sprite.zRotation = CGFloat(turn) * time }
+        ringCenterStar?.setScale(1 + 0.12 * sin(1.8 * time))
+
+        // The milestone and medal texts in the middle stay readable.
+        let text = middleTextStrength() * min(max((0.45 * h * scale + 190 - abs(x - w / 2)) / 40, 0), 1)
+        node.alpha = 1 - 0.55 * text
+
+        // The ship is white and the ring is bright: a dark edge on the ship in front of the ring.
+        var vx = (ship.position.x - x) / (scale * h)
+        var vy = (ship.position.y - y) / (scale * h)
+        let c = cos(ringNebulaTilt), s = sin(ringNebulaTilt)
+        (vx, vy) = (vx * c + vy * s, -vx * s + vy * c)   // turned by -28 degrees
+        vy /= ringNebulaSquash
+        let rho = (vx * vx + vy * vy).squareRoot() / 0.24
+        func clamp01(_ v: CGFloat) -> CGFloat { min(max(v, 0), 1) }
+        ringNebulaCover = 0.8 * clamp01((rho - 0.65) / 0.15) * clamp01((1.4 - rho) / 0.15) * node.alpha
+    }
+
+    // MARK: - Antares
+
+    /// The star: one sprite with one flat-color texture, two gas discs, a small blue companion and nine shapes that
+    /// move (see `updateAntares`). Always created; the toggle only hides it. No random numbers.
+    private func buildAntares() {
+        let h = size.height
+        let r = h * antaresDiameter / 2
+        let side = 2.1 * r   // a little larger than the star, so the edge is not cut
+
+        let star = SKSpriteNode(texture: GameScene.makeAntaresTexture(radius: r), size: CGSize(width: side, height: side))
+        star.zPosition = antaresZ
+        star.isHidden = true
+        star.position = CGPoint(x: size.width * antaresMiddleX, y: h * antaresCenterY)
+        addChild(star)
+
+        // Gas around the star (the diameters are fractions of the star's diameter).
+        let gasColor = UIColor(hue: 0.02, saturation: 0.75, brightness: 0.85, alpha: 1)
+        for (fraction, alpha, z) in [(1.38, 0.10, -0.002), (1.19, 0.16, -0.001)] as [(CGFloat, CGFloat, CGFloat)] {
+            let diameter = 2 * r * fraction
+            let gas = SKSpriteNode(texture: GameScene.makeDiscTexture(diameter: diameter), size: CGSize(width: diameter, height: diameter))
+            gas.color = gasColor
+            gas.colorBlendFactor = 1
+            gas.alpha = alpha
+            gas.zPosition = z
+            star.addChild(gas)
+            antaresGas.append(gas)
+        }
+
+        // Antares B: a small blue companion.
+        let bDiameter = 0.044 * h
+        let companion = SKSpriteNode(texture: GameScene.makeDiscTexture(diameter: bDiameter), size: CGSize(width: bDiameter, height: bDiameter))
+        companion.color = UIColor(red: 0.80, green: 0.88, blue: 1.0, alpha: 1)
+        companion.colorBlendFactor = 1
+        companion.position = CGPoint(x: 1.20 * r, y: 0.42 * r)
+        companion.zPosition = 0.001
+        star.addChild(companion)
+
+        // The nine shapes: (x, y, rx, ry, p, heading, spin). 1-5 dark, 6-9 light.
+        let table: [(Double, Double, Double, Double, Double, Double, Double)] = [
+            (-0.34, 0.38, 0.26, 0.18, 0.4, -0.6, 0.020), (-0.50, -0.10, 0.15, 0.21, 1.9, 0.9, -0.025),
+            (0.08, -0.50, 0.29, 0.14, 3.1, 1.2, 0.015), (0.50, 0.10, 0.12, 0.18, 4.4, 3.6, -0.020),
+            (0.02, 0.06, 0.11, 0.09, 2.6, 5.2, 0.035),
+            (0.26, 0.42, 0.23, 0.15, 5.2, 4.2, -0.015), (-0.14, -0.18, 0.20, 0.13, 0.9, 0.4, 0.022),
+            (0.44, -0.28, 0.17, 0.12, 2.2, 1.9, -0.028), (-0.10, 0.60, 0.09, 0.11, 3.7, 4.9, 0.030)
+        ]
+        let dark = UIColor(hue: 0.008, saturation: 0.82, brightness: 0.62, alpha: 1)
+        let light = UIColor(hue: 0.050, saturation: 0.72, brightness: 0.86, alpha: 1)
+        antaresBlobs = table.enumerated().map { index, t in
+            let node = SKShapeNode()
+            node.lineWidth = 0
+            node.strokeColor = .clear
+            node.fillColor = index < 5 ? dark : light
+            node.alpha = index < 5 ? 0.40 : 0.34
+            node.zPosition = 0.0001 * CGFloat(index + 1)
+            // Their coordinates start at the center of the innermost circle, (-0.03, 0.04) in the star.
+            node.position = CGPoint(x: -0.03 * r, y: 0.04 * r)
+            star.addChild(node)
+            return AntaresBlob(start: SIMD2(t.0, t.1), c: SIMD2(t.0, t.1), v: SIMD2(cos(t.5), sin(t.5)) * antaresBlobSpeed, angle: 0,
+                               rx: t.2, ry: t.3, p: t.4, heading: t.5, spin: t.6, radius: (t.2 * t.3).squareRoot(), node: node)
+        }
+        antaresNode = star
+        antaresWasHidden = true
+    }
+
+    /// The star's texture: three flat shapes (the outline is not a perfect circle), drawn at the scale of the device.
+    /// Units of r, center (0, 0), y up.
+    private static func makeAntaresTexture(radius r: CGFloat) -> SKTexture {
+        let side = 2.1 * r
+        let format = UIGraphicsImageRendererFormat.default()
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
+            let ctx = context.cgContext
+            ctx.translateBy(x: side / 2, y: side / 2)
+            ctx.scaleBy(x: 1, y: -1)   // y up
+            func outline(_ q: CGFloat, center: CGPoint) -> CGPath {
+                let path = CGMutablePath()
+                for i in 0..<180 {
+                    let a = 2 * CGFloat.pi * CGFloat(i) / 180
+                    let d = q * (1 + 0.009 * sin(5 * a + 1) + 0.006 * sin(8 * a + 2.2)) * r
+                    let p = CGPoint(x: center.x * r + d * cos(a), y: center.y * r + d * sin(a))
+                    if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+                }
+                path.closeSubpath()
+                return path
+            }
+            ctx.addPath(outline(1.00, center: .zero))
+            ctx.setFillColor(UIColor(hue: 0.012, saturation: 0.82, brightness: 0.60, alpha: 1).cgColor)
+            ctx.fillPath()
+            ctx.addPath(outline(1.00, center: .zero))
+            ctx.clip()   // all that follows stays inside the star
+            ctx.addPath(outline(0.92, center: .zero))
+            ctx.setFillColor(UIColor(hue: 0.020, saturation: 0.80, brightness: 0.72, alpha: 1).cgColor)
+            ctx.fillPath()
+            ctx.addPath(outline(0.76, center: CGPoint(x: -0.03, y: 0.04)))
+            ctx.setFillColor(UIColor(hue: 0.032, saturation: 0.77, brightness: 0.79, alpha: 1).cgColor)
+            ctx.fillPath()
+        }
+        return SKTexture(image: image)
+    }
+
+    /// The position comes from the distance (not the scroll), so the star is in the middle when the ship crosses the
+    /// dotted line of the place. Also sets `antaresNear` for updateColors, and moves the shapes.
+    private func updateAntares(dt: CGFloat) {
+        guard let star = antaresNode else { antaresNear = 0; return }
+        let w = size.width, h = size.height
+        let r = h * antaresDiameter / 2
+        guard antaresShown, let ly = journeyPlaces.first(where: { $0.name == "ANTARES" })?.lightYears else {
+            star.isHidden = true
+            antaresNear = 0
+            antaresWasHidden = true
+            return
+        }
+        let place = CGFloat(mode.meters(forLightYears: ly))
+        let x = w * (antaresMiddleX + antaresPerMeter * (place - distance))
+        let y = antaresCenterY * h - (ship.position.y - h / 2) * antaresVerticalFactor
+        star.position = CGPoint(x: x, y: y)
+
+        let gasScale = 1 + antaresGasPulse * sin(antaresGasRate * distance)
+        for gas in antaresGas { gas.setScale(gasScale) }
+
+        // How red the world is: 0 far away, 1 when the star is in the middle (smooth).
+        var near = max(0, min(1, (w + r - x) / (0.5 * w), (x + r) / (0.5 * w)))
+        near = near * near * (3 - 2 * near)
+        antaresNear = near
+
+        let hidden = x > w + 1.4 * r || x < -1.4 * r
+        star.isHidden = hidden
+        if hidden {
+            antaresWasHidden = true
+            return
+        }
+        if antaresWasHidden {
+            antaresWasHidden = false
+            for i in antaresBlobs.indices {
+                let t = antaresBlobs[i]
+                antaresBlobs[i].c = t.start
+                antaresBlobs[i].v = SIMD2(cos(t.heading), sin(t.heading)) * antaresBlobSpeed
+                antaresBlobs[i].angle = 0
+            }
+        }
+        stepAntaresBlobs(dt: Double(dt), r: Double(r))
+    }
+
+    /// One step of the small simulation (shapes push each other and the edge), then new outlines.
+    private func stepAntaresBlobs(dt: Double, r: Double) {
+        let n = antaresBlobs.count
+        let speed = antaresBlobSpeed, push = antaresBlobPush
+        func length(_ v: SIMD2<Double>) -> Double { (v.x * v.x + v.y * v.y).squareRoot() }
+        func dot(_ a: SIMD2<Double>, _ b: SIMD2<Double>) -> Double { a.x * b.x + a.y * b.y }
+
+        var acceleration = [SIMD2<Double>](repeating: .zero, count: n)
+        for i in 0..<n {
+            let a = antaresBlobs[i]
+            for j in 0..<n where j != i {
+                let b = antaresBlobs[j]
+                let delta = a.c - b.c
+                let d = max(0.001, length(delta))
+                let o = 0.95 * (a.radius + b.radius) - d
+                if o > 0 {
+                    // A large shape moves a small shape more than the other way round.
+                    let rb2: Double = b.radius * b.radius
+                    let ra2: Double = a.radius * a.radius
+                    let strength: Double = push * o * 2 * rb2 / (ra2 + rb2)
+                    acceleration[i] += delta / d * strength
+                }
+            }
+            let distance = max(0.001, length(a.c))
+            let o = distance + a.radius - antaresBlobEdge
+            if o > 0 { acceleration[i] += a.c / distance * (-2 * push * o) }
+        }
+        for i in 0..<n {
+            antaresBlobs[i].v += acceleration[i] * dt
+            let now = max(0.0001, length(antaresBlobs[i].v))
+            antaresBlobs[i].v = antaresBlobs[i].v * (1 + (speed / now - 1) * min(1, 0.8 * dt))
+            antaresBlobs[i].c += antaresBlobs[i].v * dt
+            antaresBlobs[i].angle += antaresBlobs[i].spin * dt
+        }
+
+        // New outlines: 18 corners, shortened so no shape overlaps another or leaves the circle.
+        let corners = 18
+        for i in 0..<n {
+            let a = antaresBlobs[i]
+            let path = CGMutablePath()
+            for k in 0..<corners {
+                let t = 2 * Double.pi * Double(k) / Double(corners)
+                let f = 1 + 0.14 * sin(3 * t + a.p) + 0.08 * sin(5 * t + 2 * a.p)
+                let px = a.rx * f * cos(t), py = a.ry * f * sin(t)
+                let cosA = cos(a.angle), sinA = sin(a.angle)
+                let corner = SIMD2(px * cosA - py * sinA, px * sinA + py * cosA)
+                var l = max(0.0001, length(corner))
+                let u = corner / l
+                for j in 0..<n where j != i {
+                    let b = antaresBlobs[j]
+                    let delta = b.c - a.c
+                    let d = max(0.001, length(delta))
+                    let direction = delta / d
+                    let h = max(0.01, (d * d + a.radius * a.radius - b.radius * b.radius) / (2 * d) - antaresBlobGap / 2)
+                    let facing = dot(u, direction)
+                    if facing > 0 { l = min(l, h / facing) }
+                }
+                let b = dot(a.c, u)
+                l = min(l, -b + (max(0, b * b - dot(a.c, a.c) + antaresBlobEdge * antaresBlobEdge)).squareRoot())
+                let point = a.c + u * l
+                let p = CGPoint(x: point.x * r, y: point.y * r)
+                if k == 0 { path.move(to: p) } else { path.addLine(to: p) }
+            }
+            path.closeSubpath()
+            a.node.path = path
+        }
+    }
+
+    // MARK: - Mothership
+
+    /// The four sprites (three wall panels, one exit piece). Not drifters, because they must not come back. They keep
+    /// no position of their own: `updateMothership` places them from `mothershipHullX`. No random numbers.
+    private func buildMothership() {
+        for sprite in mothershipPanels { sprite.removeFromParent() }
+        mothershipExit?.removeFromParent()
+        mothershipPanels.removeAll()
+        let night = backgroundStyle == .nightSky
+        func makeSprite() -> SKSpriteNode {
+            let sprite = SKSpriteNode()
+            sprite.anchorPoint = .zero
+            sprite.zPosition = mothershipZ
+            if night {
+                sprite.color = UIColor(white: 0.5, alpha: 1)   // darker in the night background
+                sprite.colorBlendFactor = 1
+            } else {
+                sprite.colorBlendFactor = 0
+            }
+            sprite.isHidden = !mothershipShown || mothershipGone
+            addChild(sprite)
+            return sprite
+        }
+        for _ in 0..<3 { mothershipPanels.append(makeSprite()) }
+        mothershipExit = makeSprite()
+        if mothershipShown { prepareMothershipTextures() }
+        placeMothership()
+    }
+
+    /// Draws the textures the first time and again when H changes, and gives them to the sprites.
+    private func prepareMothershipTextures() {
+        let h = size.height
+        guard h > 1 else { return }
+        if mothershipTexturesHeight != h || mothershipTextures.count != MothershipArt.Piece.allCases.count {
+            mothershipTextures = MothershipArt.Piece.allCases.map { MothershipArt.texture(of: $0, height: h) }
+            mothershipTexturesHeight = h
+        }
+        for (index, sprite) in mothershipPanels.enumerated() { sprite.texture = mothershipTextures[index] }
+        mothershipExit?.texture = mothershipTextures[MothershipArt.Piece.exit.rawValue]
+    }
+
+    /// Moves the hull with the scroll, keeps the ship inside it while the scene is ready, and hides it when it is gone.
+    private func updateMothership(scrolled: CGFloat) {
+        let w = mothershipPanelWidth * size.height
+        guard w > 1 else { return }
+        mothershipHullX -= scrolled * mothershipSpeedFactor   // also when the element is off
+        if state == .ready {
+            // Nothing jumps: panel k with type (k + offset) becomes panel k + 1 with offset - 1.
+            while mothershipHullX < size.width + w {
+                mothershipHullX += w
+                mothershipTypeOffset = (mothershipTypeOffset + 2) % 3
+            }
+        }
+        if mothershipHullX + CGFloat(MothershipArt.Piece.exit.width) * size.height < 0 { mothershipGone = true }
+        placeMothership()
+    }
+
+    /// Puts the three panels and the exit piece at their places.
+    private func placeMothership() {
+        guard let exit = mothershipExit, mothershipPanels.count == 3 else { return }
+        let h = size.height
+        let w = mothershipPanelWidth * h
+        let hidden = !mothershipShown || mothershipGone
+        for sprite in mothershipPanels + [exit] { sprite.isHidden = hidden }
+        if hidden { return }
+
+        let y = -0.1 * h - (ship.position.y - h / 2) * mothershipVerticalFactor
+        // For each type: the copy with the largest left edge that is still left of the screen's right edge.
+        let first = max(0, Int(((mothershipHullX - size.width) / w).rounded(.down)))
+        for type in 0..<3 {
+            let k = first + (((type - (first + mothershipTypeOffset)) % 3) + 3) % 3
+            let sprite = mothershipPanels[type]
+            sprite.size = CGSize(width: w + 0.5, height: 1.2 * h)   // 0.5 wider: no gap between two pieces
+            sprite.position = CGPoint(x: mothershipHullX - CGFloat(k + 1) * w, y: y)
+        }
+        exit.size = CGSize(width: CGFloat(MothershipArt.Piece.exit.width) * h, height: 1.2 * h)
+        exit.position = CGPoint(x: mothershipHullX, y: y)
+    }
+
+    /// At the end of startGame: moves the hull by whole panels, so that the exit edge passes the ship between
+    /// `mothershipExitTime` and about one second later. The visible wall does not jump.
+    private func alignMothershipExit() {
+        let h = size.height
+        let w = mothershipPanelWidth * h
+        guard w > 1 else { return }
+        let target = ship.position.x
+            + mothershipSpeedFactor * (distanceScrolled(upTo: mothershipExitTime) - distanceScrolled(upTo: runTime))
+            - CGFloat(MothershipArt.exitEdge) * h
+        let n = Int(((mothershipHullX - target) / w).rounded(.down))
+        mothershipHullX -= CGFloat(n) * w
+        mothershipTypeOffset = (((mothershipTypeOffset + n) % 3) + 3) % 3
+        placeMothership()
+    }
+
+    /// 1 when the mothership is off or gone; otherwise 0...1 by how far `x` is to the right of its exit edge
+    /// (0 at the edge and left of it, 1 at `fade` points to the right). For lights that are in front of the hull.
+    private func mothershipClear(x: CGFloat, fade: CGFloat) -> CGFloat {
+        guard mothershipShown, !mothershipGone else { return 1 }
+        let exitX = mothershipHullX + CGFloat(MothershipArt.exitEdge) * size.height
+        return min(max((x - exitX) / fade, 0), 1)
+    }
+
+    /// The moon: a dark disc (a drifter, so updateParallax moves it) with a light part as a child. No random numbers,
+    /// so the Versus course stays the same. Always created; the toggle only sets isHidden. The colors are set in
+    /// updateColors().
+    private func buildMoon() {
+        let diameter = size.height * moonDiameter
+        let moon = SKSpriteNode(texture: GameScene.makeDiscTexture(diameter: diameter), size: CGSize(width: diameter, height: diameter))
+        moon.colorBlendFactor = 1
+        moon.zPosition = backgroundStyle == .classic ? moonZClassic : moonZOther
+        moon.position = CGPoint(x: size.width * moonStartX, y: size.height * moonCenterY)
+        moon.isHidden = !moonShown
+
+        let light = SKShapeNode()
+        light.strokeColor = .clear
+        light.lineWidth = 0
+        light.zPosition = 0.01
+        light.zRotation = moonLightTilt
+        moon.addChild(light)
+        addChild(moon)
+        drifters.append(Drifter(node: moon, speedFactor: moonSpeedFactor, baseY: moon.position.y, verticalFactor: moonVerticalFactor))
+        moonNode = moon
+        moonLight = light
+        updateMoonLight()
+    }
+
+    /// The phase comes only from the moon's x: 0 = dark, a quarter = right half, a half = full, three quarters =
+    /// left half, 1 = dark again. Returns t (0...1).
+    private func moonCycle(x: CGFloat) -> CGFloat {
+        min(max((moonPhaseStartX * size.width - x) / (moonPhaseLength * size.width), 0), 1)
+    }
+
+    /// Makes the light part's path again for the moon's x: the moon's edge on one side, then back along the shadow line.
+    private func updateMoonLight() {
+        guard let moon = moonNode, let light = moonLight else { return }
+        let t = moonCycle(x: moon.position.x)
+        light.isHidden = t <= 0 || t >= 1   // no area when dark
+        if light.isHidden { return }
+        let phase = 2 * .pi * t
+        let side: CGFloat = phase <= .pi ? 1 : -1
+        let r = moon.size.width / 2
+        let steps = 64
+        let path = CGMutablePath()
+        for i in 0...steps {
+            let a = -CGFloat.pi / 2 + CGFloat.pi * CGFloat(i) / CGFloat(steps)
+            let p = CGPoint(x: side * r * cos(a), y: r * sin(a))
+            if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+        }
+        for i in 0...steps {
+            let a = CGFloat.pi / 2 - CGFloat.pi * CGFloat(i) / CGFloat(steps)
+            path.addLine(to: CGPoint(x: side * r * cos(phase) * cos(a), y: r * sin(a)))
+        }
+        path.closeSubpath()
+        light.path = path
+    }
+
+    /// Every frame: the light part's path, and the slight shade over the game while the moon is dark.
+    private func updateMoon() {
+        guard let moon = moonNode else { return }
+        // Hidden moon (or BLACKOUT / ECLIPSE, which have their own dark layer): no shade.
+        let shadeAllowed = moonShown && !isBlackout && !isEclipse
+        if !moonShown {
+            moonShade.isHidden = true
+            return
+        }
+        updateMoonLight()
+        guard shadeAllowed else {
+            moonShade.isHidden = true
+            return
+        }
+        let phase = 2 * .pi * moonCycle(x: moon.position.x)
+        let w = size.width
+        let r = moon.size.width / 2
+        let x = moon.position.x
+        let fade = moonShadeFade * w + r
+        let near = max(0, min(1, (x + r) / fade, (w + r - x) / fade))
+        let most = backgroundStyle == .nightSky ? moonShadeMostNight : moonShadeMost
+        let alpha = most * (1 + cos(phase)) / 2 * near
+        moonShade.alpha = alpha
+        moonShade.isHidden = alpha <= 0.001
+    }
+
+    /// The sun (a drifter, so updateParallax moves it) and the light disc over the rocks. No random numbers here,
+    /// so the Versus course stays the same. Both are always created; the toggle only sets isHidden.
+    private func buildSun() {
+        let diameter = size.height * sunDiameter
+        let hidden = !sunShown || isEclipse
+
+        let sun = SKSpriteNode(texture: GameScene.makeDiscTexture(diameter: diameter), size: CGSize(width: diameter, height: diameter))
+        sun.zPosition = sunZ
+        sun.position = CGPoint(x: size.width * sunStartX, y: size.height * sunCenterY)
+        sun.isHidden = hidden
+        addChild(sun)
+        drifters.append(Drifter(node: sun, speedFactor: sunSpeedFactor, baseY: sun.position.y, verticalFactor: sunVerticalFactor))
+        sunNode = sun
+
+        let lightDiameter = diameter * sunLightRatio
+        let light = SKSpriteNode(texture: GameScene.makeDiscTexture(diameter: lightDiameter), size: CGSize(width: lightDiameter, height: lightDiameter))
+        light.zPosition = sunLightZ
+        light.alpha = sunLightAlpha
+        light.position = sun.position
+        light.isHidden = hidden
+        addChild(light)
+        sunLight = light
+        shipCover = -1
+    }
+
+    /// Copies the sun's position to its light, keeps the ship's edge and the middle text readable in front of it.
+    private func updateSun() {
+        guard let sun = sunNode, let light = sunLight else { return }
+        let hidden = !sunShown || isEclipse   // the rocks are white in Eclipse
+        sun.isHidden = hidden
+        light.isHidden = hidden
+        light.position = sun.position
+
+        let radius = sun.size.width / 2
+        // The ship is white: a dark edge while it is in front of the sun (not when the sun is hidden).
+        var cover: CGFloat = 0
+        if !hidden {
+            let d = hypot(ship.position.x - sun.position.x, ship.position.y - sun.position.y)
+            cover = min(max((radius + 16 - d) / 16, 0), 1)
+        }
+
+        // The milestone and medal texts are white: the sun gets dim while one shows, near the middle.
+        let text = middleTextStrength()
+        let near = min(max((radius + 190 - abs(sun.position.x - size.width / 2)) / 40, 0), 1)
+        let sunAlpha: CGFloat = hidden ? 1 : 1 - 0.75 * text * near
+        sun.alpha = sunAlpha
+        // Not on the inside wall of the mothership: the light only shows to the right of its exit edge.
+        let clear = mothershipClear(x: light.position.x - light.size.width / 2, fade: 30)
+        light.alpha = sunLightAlpha * sunAlpha * (1 - text * near) * clear
+
+        sunCover = cover * sunAlpha   // the edge itself is set in updateShipEdge()
+    }
+
+    /// How strongly the white milestone or medal text in the middle shows: 0...1 (0 when both are hidden).
+    private func middleTextStrength() -> CGFloat {
+        var textAlpha: CGFloat = 0
+        if !milestoneLabel.isHidden { textAlpha = max(textAlpha, milestoneLabel.alpha) }
+        if !medalMoment.isHidden { textAlpha = max(textAlpha, medalMoment.alpha) }
+        return min(max(textAlpha / 0.85, 0), 1)
+    }
+
+    /// The ship is white, so it gets a dark edge while it is in front of a bright background element. Uses the
+    /// largest cover of all elements, and changes the colors only when the cover changes.
+    private func updateShipEdge() {
+        let cover = max(sunCover, solarEclipseCover, ringNebulaCover)
+        guard cover != shipCover else { return }
+        shipCover = cover
+        shipBody.strokeColor = UIColor(hue: wallHue, saturation: 0.2, brightness: 0.08, alpha: cover)
+        shipBody.lineWidth = 1.5
+        shield.strokeColor = UIColor(white: 1 - 0.8 * cover, alpha: 0.55)
+    }
+
+    /// The solar eclipse (not the level ECLIPSE): a parent disc (a drifter, so updateParallax moves it) with two pale
+    /// rings, a dark moon and a diamond as children. No random numbers, so the Versus course stays the same.
+    /// Always created; the toggle only sets isHidden.
+    private func buildSolarEclipse() {
+        let d = size.height * solarEclipseDiameter
+        func disc(_ diameter: CGFloat, z: CGFloat) -> SKSpriteNode {
+            let node = SKSpriteNode(texture: GameScene.makeDiscTexture(diameter: diameter), size: CGSize(width: diameter, height: diameter))
+            node.zPosition = z
+            return node
+        }
+
+        let parent = disc(d, z: solarEclipseZ)
+        parent.colorBlendFactor = 1   // its color changes (see updateSolarEclipse)
+        parent.color = .white
+        parent.position = CGPoint(x: size.width * solarEclipseStartX, y: size.height * solarEclipseCenterY)
+        parent.isHidden = !solarEclipseShown || isEclipse
+
+        let outer = disc(d * 1.5, z: -0.008)
+        outer.alpha = 0
+        let inner = disc(d * 1.22, z: -0.005)
+        inner.alpha = 0
+        let moon = disc(d * 0.94, z: 0.003)
+        moon.colorBlendFactor = 1
+        moon.alpha = 0
+        let diamond = SKSpriteNode(color: .white, size: CGSize(width: 1, height: 1))
+        diamond.zRotation = .pi / 4
+        diamond.zPosition = 0.006
+        diamond.isHidden = true
+        for part in [outer, inner, moon, diamond] { parent.addChild(part) }
+        addChild(parent)
+
+        drifters.append(Drifter(node: parent, speedFactor: solarEclipseSpeedFactor, baseY: parent.position.y,
+                                verticalFactor: solarEclipseVerticalFactor))
+        solarEclipseNode = parent
+        solarEclipseOuter = outer
+        solarEclipseInner = inner
+        solarEclipseMoon = moon
+        solarEclipseDiamond = diamond
+        shipCover = -1
+    }
+
+    /// Everything here comes from the parent's x position: the moon slides in from the upper right, covers the disc
+    /// between a and b, and leaves to the lower left.
+    private func updateSolarEclipse() {
+        guard let parent = solarEclipseNode, let outer = solarEclipseOuter, let inner = solarEclipseInner,
+              let moon = solarEclipseMoon, let diamond = solarEclipseDiamond else { return }
+        let hidden = !solarEclipseShown || isEclipse   // the rocks are white in the level ECLIPSE
+        parent.isHidden = hidden
+        solarEclipseCover = 0
+        if hidden { return }
+
+        func clamp(_ v: CGFloat) -> CGFloat { min(max(v, 0), 1) }
+        let w = size.width
+        let d = parent.size.width
+        let r = d / 2
+        let x = parent.position.x
+
+        // The moon's offset along its line.
+        let t: CGFloat
+        if x > solarEclipseFullA * w { t = (x - solarEclipseFullA * w) / (solarEclipseSlide * w) }
+        else if x < solarEclipseFullB * w { t = (x - solarEclipseFullB * w) / (solarEclipseSlide * w) }
+        else { t = 0 }
+        let sign: CGFloat = t > 0 ? 1 : (t < 0 ? -1 : 0)
+        let offset = sign * 1.05 * d * t * t
+        let direction = CGPoint(x: cos(solarEclipseAngle), y: sin(solarEclipseAngle))
+        let distance = abs(offset)
+        moon.position = CGPoint(x: offset * direction.x, y: offset * direction.y)
+        moon.alpha = clamp((1.5 - distance / d) / 0.5)
+        moon.color = GameScene.blend(backgroundColor, .black, 0.54)   // follows the color of the world
+
+        let total = clamp(1 - distance / (0.25 * d))
+        outer.alpha = 0.09 * total
+        inner.alpha = 0.13 * total
+        outer.setScale(0.86 + 0.14 * total)
+        inner.setScale(0.86 + 0.14 * total)
+
+        // The diamond: a bright bead on the edge away from the moon, only just before and after the full cover.
+        let bead = clamp(1 - abs(distance - 0.04 * d) / (0.04 * d))
+        diamond.isHidden = bead <= 0
+        let halfDiagonal = 0.12 * d * bead
+        diamond.size = CGSize(width: halfDiagonal * sqrt(2), height: halfDiagonal * sqrt(2))
+        diamond.position = CGPoint(x: -sign * 0.97 * r * direction.x, y: -sign * 0.97 * r * direction.y)
+
+        // The milestone and medal texts are white: the disc gets dim while one shows, near the middle.
+        let near = clamp((r + 190 - abs(x - w / 2)) / 40)
+        let dim = middleTextStrength() * near * (0.75 - 0.4 * total)
+        parent.color = GameScene.blend(.white, backgroundColor, dim)   // not the alpha: the disc would show through the moon
+        diamond.alpha = 1 - dim
+
+        // The ship: an edge while it is in front of the bright disc, not in front of the dark moon.
+        let shipX = ship.position.x, shipY = ship.position.y
+        let d1 = hypot(shipX - x, shipY - parent.position.y)
+        let d2 = hypot(shipX - (x + moon.position.x), shipY - (parent.position.y + moon.position.y))
+        solarEclipseCover = clamp((r + 16 - d1) / 16) * (1 - clamp((0.47 * d - d2) / 16)) * (1 - total) * (1 - dim)
     }
 
     /// A ridge line two screen-widths long whose second half repeats the first.
@@ -5341,9 +6254,18 @@ final class GameScene: SKScene {
         case .calm: hue = 0.55
         case .nightSky: hue = 0.70
         }
+        wallHue = hue
+        // The moon follows the hue of the background; it is darker than the ship and the texts.
+        let isNight = backgroundStyle == .nightSky
+        moonNode?.color = UIColor(hue: hue, saturation: isNight ? 0.40 : 0.25, brightness: isNight ? 0.25 : 0.45, alpha: 1)
+        moonLight?.fillColor = UIColor(hue: hue, saturation: isNight ? 0.30 : 0.20, brightness: isNight ? 0.36 : 0.56, alpha: 1)
         let neon = UIColor(hue: hue, saturation: 0.85, brightness: 1, alpha: 1)
         // Open, muted space; the terrain is dark with a lighter edge line.
-        let rockEdge = UIColor(hue: hue, saturation: 0.25, brightness: 0.28, alpha: 1)
+        var rockEdge = UIColor(hue: hue, saturation: 0.25, brightness: 0.28, alpha: 1)
+        // Ring Nebula: the edge line of the walls and rocks gets its color too (not in ECLIPSE, see below).
+        if ringNebulaNear > 0 {
+            rockEdge = GameScene.blend(rockEdge, UIColor(hue: 0.536, saturation: 0.35, brightness: 0.28, alpha: 1), ringNebulaNear)
+        }
         // Blackout: lighter edges, because the player only has a short time to read the shapes.
         var baseEdge = isBlackout ? GameScene.blend(rockEdge, .white, 0.5) : rockEdge
         // Eclipse: almost black walls; the near-miss flash still shows the edge for a short time.
@@ -5352,7 +6274,19 @@ final class GameScene: SKScene {
         }
         let edge = edgeFlash > 0 ? GameScene.blend(baseEdge, .white, edgeFlash) : baseEdge
 
-        backgroundColor = UIColor(hue: hue, saturation: backgroundStyle == .nightSky ? 0.55 : 0.3, brightness: backgroundStyle == .nightSky ? 0.16 : 0.37, alpha: 1)
+        let backgroundBrightness: CGFloat = backgroundStyle == .nightSky ? 0.16 : 0.37
+        backgroundColor = UIColor(hue: hue, saturation: backgroundStyle == .nightSky ? 0.55 : 0.3, brightness: backgroundBrightness, alpha: 1)
+        // Near Antares the world turns red: the background and the ridges only (not `hue`, the walls or the rocks).
+        let redSaturation: CGFloat = backgroundStyle == .nightSky ? 0.70 : 0.55
+        if antaresNear > 0 {
+            backgroundColor = GameScene.blend(backgroundColor,
+                UIColor(hue: 0.015, saturation: redSaturation, brightness: backgroundBrightness * 1.06, alpha: 1), 0.8 * antaresNear)
+        }
+        // Ring Nebula: the sky has the color of the center of the nebula (after the red of Antares).
+        if ringNebulaNear > 0 {
+            backgroundColor = GameScene.blend(backgroundColor,
+                UIColor(hue: 0.536, saturation: 0.60, brightness: backgroundStyle == .nightSky ? 0.19 : 0.30, alpha: 1), ringNebulaNear)
+        }
         let fill = isEclipse
             ? UIColor(hue: hue, saturation: eclipseWallSaturation, brightness: eclipseWallBrightness, alpha: 1)
             : UIColor(hue: hue, saturation: 0.2, brightness: 0.08, alpha: 1)
@@ -5361,7 +6295,17 @@ final class GameScene: SKScene {
             wall.strokeColor = edge
         }
         for layer in parallaxLayers {
-            layer.node.fillColor = UIColor(hue: hue, saturation: 0.3, brightness: layer.brightness, alpha: 1)
+            var ridgeColor = UIColor(hue: hue, saturation: 0.3, brightness: layer.brightness, alpha: 1)
+            if antaresNear > 0 {
+                ridgeColor = GameScene.blend(ridgeColor,
+                    UIColor(hue: 0.015, saturation: 0.55, brightness: layer.brightness * 1.06, alpha: 1), 0.8 * antaresNear)
+            }
+            if ringNebulaNear > 0 {
+                let brightness = layer.brightness * (backgroundStyle == .nightSky ? 1.0 : 0.80)
+                ridgeColor = GameScene.blend(ridgeColor,
+                    UIColor(hue: 0.536, saturation: 0.55, brightness: brightness, alpha: 1), ringNebulaNear)
+            }
+            layer.node.fillColor = ridgeColor
         }
         // Eclipse: solid white rocks, fill and edge, no glow.
         let eclipseRock = UIColor(white: eclipseRockWhite, alpha: 1)

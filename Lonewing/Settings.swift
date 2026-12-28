@@ -74,6 +74,42 @@ enum BackgroundStyle: String, CaseIterable {
     }
 }
 
+/// Extra things that can be drawn in the background, each with its own on/off switch in the debug menu
+/// (one button per case). More (moon, eclipse, wreckage ...) can be added as new cases.
+enum BackgroundElement: String, CaseIterable {
+    case sun
+    case moon           // a big dark disc low in the sky with a light part that goes through all phases as it drifts
+    case solarEclipse   // not the level ECLIPSE: the moon slides in front of a white disc, as it drifts past
+    case mothership     // each run starts inside a huge, dark old wreck and flies out of it after about 5 seconds
+    case antares        // a very large red star that passes behind the tunnel at the place ANTARES
+    case ringNebula     // the Ring Nebula, which passes at the place RING NEBULA; the sky gets its color
+
+    var title: String {
+        switch self {
+        case .sun: return "SUN"
+        case .moon: return "MOON"
+        case .mothership: return "MOTHERSHIP"
+        case .antares: return "ANTARES"
+        case .ringNebula: return "RING NEBULA"
+        case .solarEclipse: return "SOLAR ECLIPSE"
+        }
+    }
+
+    /// The UserDefaults key (the debug menu writes the same key through @AppStorage).
+    var key: String { "background.element." + rawValue }
+
+    /// Whether the element is drawn. Off by default in debug builds. In a release build it is always off for now,
+    /// because it is not decided yet when each element shows. The exception is `antares`: it is decided (it shows
+    /// when the player passes the place), so it is always on in a release build. The same for `ringNebula`.
+    var isShown: Bool {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: key)
+        #else
+        return self == .antares || self == .ringNebula
+        #endif
+    }
+}
+
 /// The exhaust style plus the two extras that go with the wedge styles. Stored in UserDefaults
 /// (the debug menu writes the same keys through @AppStorage).
 struct TrailConfig: Equatable {

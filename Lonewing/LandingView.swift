@@ -289,7 +289,7 @@ struct LandingView: View {
                         cornerButton(label: "Back", action: onBack) { BackIcon() }
                         cornerButton(label: "Journey", action: { showJourney = true }) { JourneyIcon() }
                         cornerButton(label: "High scores", action: onScores) { ScoresIcon() }
-                        cornerButton(label: "Medals", action: { showMedals = true }) { MedalsIcon() }
+                        cornerButton(label: "Medals", highlight: !MedalStore.shared.unseen.isEmpty, action: { showMedals = true }) { MedalsIcon() }
                         Spacer()
                         cornerButton(label: "Settings", action: onSettings) { SettingsIcon() }
                         cornerButton(label: "About", action: onAbout) { AboutIcon() }
@@ -567,7 +567,8 @@ struct LandingView: View {
         .frame(width: routeWidth + 2 * ModeRoute.edgePadding)
     }
 
-    private func cornerButton<Icon: View>(label: String, action: @escaping () -> Void,
+    /// `highlight`: the icon turns gold and gets a small gold dot (the medals button, while a medal is new).
+    private func cornerButton<Icon: View>(label: String, highlight: Bool = false, action: @escaping () -> Void,
                                           @ViewBuilder icon: () -> Icon) -> some View {
         Button(action: {
             guard !isTwoFingerBusy else { return }
@@ -575,11 +576,19 @@ struct LandingView: View {
             action()
         }) {
             icon()
-                .foregroundStyle(.white.opacity(0.85))
+                .foregroundStyle(highlight ? Color(red: 0.96, green: 0.75, blue: 0.14) : .white.opacity(0.85))
                 .frame(width: 48, height: 48)
+                .overlay(alignment: .topTrailing) {
+                    if highlight {
+                        Circle()
+                            .fill(Color(red: 0.96, green: 0.75, blue: 0.14))
+                            .frame(width: 9, height: 9)
+                            .padding(6)
+                    }
+                }
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel(label)
+        .accessibilityLabel(highlight ? "\(label), new" : label)
     }
 
     #if DEBUG
@@ -626,6 +635,12 @@ struct LandingView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
                         .background(showsSquares ? Color.white : Color.white.opacity(0.15))
+                }
+            }
+            // Continues on a second row when the buttons do not fit next to each other.
+            WrappingRow(spacing: 6) {
+                ForEach(BackgroundElement.allCases, id: \.self) { element in
+                    BackgroundElementButton(element: element)
                 }
             }
             Button {
@@ -731,6 +746,64 @@ private final class TwoFingerClock {
     /// The gesture changed or ended less than `quietTime` ago.
     var isRecent: Bool { ProcessInfo.processInfo.systemUptime - last < quietTime }
 }
+
+#if DEBUG
+/// Puts its views in a row from the left; a view that does not fit starts the next row.
+private struct WrappingRow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let result = arrange(subviews, width: bounds.width)
+        for (subview, origin) in zip(subviews, result.origins) {
+            subview.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (size: CGSize, origins: [CGPoint]) {
+        var origins: [CGPoint] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, maxX: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            origins.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            maxX = max(maxX, x - spacing)
+            rowHeight = max(rowHeight, size.height)
+        }
+        return (CGSize(width: maxX, height: y + rowHeight), origins)
+    }
+}
+
+/// Debug menu: the on/off button of one background element. White with black text = on (like SQUARES).
+private struct BackgroundElementButton: View {
+    let element: BackgroundElement
+    @AppStorage private var isOn: Bool
+
+    init(element: BackgroundElement) {
+        self.element = element
+        _isOn = AppStorage(wrappedValue: false, element.key)
+    }
+
+    var body: some View {
+        Button { isOn.toggle() } label: {
+            Text(element.title)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(isOn ? Color.black : .white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(isOn ? Color.white : Color.white.opacity(0.15))
+        }
+    }
+}
+#endif
 
 /// The time of the last touch on the selection screen. A class, so a touch does not draw any view. The ship
 /// sets `onTouch` to wake up.
@@ -1910,7 +1983,7 @@ private struct JourneyView: View {
                     ("COLOR", "HOT, BLUE STARS"), ("NAME", "M45 IN TAURUS"),
                     ("FUTURE", "DRIFTS APART IN ABOUT 250 MILLION YEARS")]),
         JourneyStop(
-            name: "ANTARES", lightYears: 550, image: "antares",
+            name: "ANTARES", lightYears: placeLightYears("ANTARES"), image: "antares",
             summary: "The red heart of the scorpion. A red supergiant so big that, in the place of "
                 + "the Sun, it would swallow Mars. It is close to the end of its life and will "
                 + "explode as a supernova.",
