@@ -646,8 +646,10 @@ final class GameScene: SKScene {
         let speedFactor: CGFloat
         let baseY: CGFloat
         let verticalFactor: CGFloat
+        var isSquare = false          // one of the classic background's drifting squares and diamonds
     }
     private var drifters: [Drifter] = []
+    private var squaresShown = BackgroundStyle.showsSquares
     private let scoreLabel = SKLabelNode(fontNamed: "Menlo-Bold")
     private let bestLabel = SKLabelNode(fontNamed: "Menlo")
     private let streakLabel = SKLabelNode(fontNamed: "Menlo-Bold")   // Sprint: near misses in a row
@@ -2471,6 +2473,11 @@ final class GameScene: SKScene {
         if state == .ready {
             if TrailConfig.current != trailConfig { applyTrailStyle() }
             if BackgroundStyle.current != backgroundStyle { buildLandscape() }
+            // Only hide or show the squares; the landscape is not rebuilt, so the ridges stay put.
+            if BackgroundStyle.showsSquares != squaresShown {
+                squaresShown = BackgroundStyle.showsSquares
+                for drifter in drifters where drifter.isSquare { drifter.node.isHidden = !squaresShown }
+            }
         }
         if trailConfig.style == .mixed {
             updateMixedTrail(dt: dt)
@@ -5126,6 +5133,7 @@ final class GameScene: SKScene {
         for drifter in drifters { drifter.node.removeFromParent() }
         drifters.removeAll()
         backgroundStyle = BackgroundStyle.current
+        squaresShown = BackgroundStyle.showsSquares
         for line in speedLines { line.isHidden = backgroundStyle != .classic }
 
         // (speed factor, vertical factor, ridge height, brightness, wave counts)
@@ -5226,9 +5234,10 @@ final class GameScene: SKScene {
             square.zPosition = -0.8
             let y = CGFloat.random(in: 0...size.height)
             square.position = CGPoint(x: CGFloat.random(in: 0...size.width), y: y)
+            square.isHidden = !squaresShown
             addChild(square)
             let factor = 0.12 + 0.5 * side / 30
-            drifters.append(Drifter(node: square, speedFactor: factor, baseY: y, verticalFactor: factor * 0.3))
+            drifters.append(Drifter(node: square, speedFactor: factor, baseY: y, verticalFactor: factor * 0.3, isSquare: true))
         }
     }
 

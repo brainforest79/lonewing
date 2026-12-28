@@ -62,6 +62,16 @@ enum BackgroundStyle: String, CaseIterable {
     static var current: BackgroundStyle {
         BackgroundStyle(rawValue: UserDefaults.standard.string(forKey: "background.style") ?? "") ?? .classic
     }
+
+    /// Whether the drifting squares of the classic background are drawn. Debug menu: SQUARES.
+    /// Always true in a release build, where there is no debug menu to turn them on again.
+    static var showsSquares: Bool {
+        #if DEBUG
+        return UserDefaults.standard.object(forKey: "background.squares") as? Bool ?? true
+        #else
+        return true
+        #endif
+    }
 }
 
 /// The exhaust style plus the two extras that go with the wedge styles. Stored in UserDefaults

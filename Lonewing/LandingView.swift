@@ -589,6 +589,7 @@ struct LandingView: View {
     @AppStorage("trail.debris") private var trailDebris = true
 
     @AppStorage("background.style") private var backgroundStyle = BackgroundStyle.classic
+    @AppStorage("background.squares") private var showsSquares = true
 
     private var debugMenu: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -606,16 +607,26 @@ struct LandingView: View {
             }
             trailMenu
             seedRow
-            Button {
-                eggTest.toggle()
-                EasterEggs.isTesting = eggTest
-            } label: {
-                Text("EGG TEST")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(eggTest ? Color.black : .white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(eggTest ? Color.white : Color.white.opacity(0.15))
+            HStack(spacing: 6) {
+                Button {
+                    eggTest.toggle()
+                    EasterEggs.isTesting = eggTest
+                } label: {
+                    Text("EGG TEST")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(eggTest ? Color.black : .white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(eggTest ? Color.white : Color.white.opacity(0.15))
+                }
+                Button { showsSquares.toggle() } label: {
+                    Text("SQUARES")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(showsSquares ? Color.black : .white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(showsSquares ? Color.white : Color.white.opacity(0.15))
+                }
             }
             Button {
                 showResetConfirmation = true
