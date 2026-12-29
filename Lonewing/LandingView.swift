@@ -599,6 +599,8 @@ struct LandingView: View {
 
     @AppStorage("background.style") private var backgroundStyle = BackgroundStyle.classic
     @AppStorage("background.squares") private var showsSquares = true
+    @AppStorage("background.sharpEdges") private var hasSharpEdges = true
+    @AppStorage("walls.test") private var hasWallTest = false
 
     private var debugMenu: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -616,7 +618,7 @@ struct LandingView: View {
             }
             trailMenu
             seedRow
-            HStack(spacing: 6) {
+            WrappingRow(spacing: 6) {
                 Button {
                     eggTest.toggle()
                     EasterEggs.isTesting = eggTest
@@ -635,6 +637,22 @@ struct LandingView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
                         .background(showsSquares ? Color.white : Color.white.opacity(0.15))
+                }
+                Button { hasSharpEdges.toggle() } label: {
+                    Text("SHARP EDGES")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(hasSharpEdges ? Color.black : .white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(hasSharpEdges ? Color.white : Color.white.opacity(0.15))
+                }
+                Button { hasWallTest.toggle() } label: {
+                    Text("WALL TEST")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(hasWallTest ? Color.black : .white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(hasWallTest ? Color.white : Color.white.opacity(0.15))
                 }
             }
             // Continues on a second row when the buttons do not fit next to each other.

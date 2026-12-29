@@ -72,6 +72,26 @@ enum BackgroundStyle: String, CaseIterable {
         return true
         #endif
     }
+
+    /// Debug menu: WALL TEST makes the high pass come often (first after 1 s, then every 2...3 s).
+    /// Always false in a release build.
+    static var hasWallTest: Bool {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: "walls.test")
+        #else
+        return false
+        #endif
+    }
+
+    /// Whether the ridges and tunnel walls are drawn with sharp edges. Debug menu: SHARP EDGES.
+    /// Always true in a release build, where there is no debug menu to turn it off again.
+    static var hasSharpEdges: Bool {
+        #if DEBUG
+        return UserDefaults.standard.object(forKey: "background.sharpEdges") as? Bool ?? true
+        #else
+        return true
+        #endif
+    }
 }
 
 /// Extra things that can be drawn in the background, each with its own on/off switch in the debug menu

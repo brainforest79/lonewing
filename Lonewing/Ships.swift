@@ -4,7 +4,7 @@ import CoreGraphics
 /// The ships the player can choose from. To add one, give it a vector outline in `outline`,
 /// or drop a PNG (nose pointing right) into the project and return its name from `textureName`.
 enum Ship: String, CaseIterable {
-    case manta, dart, kite, flatKite, stinger, pincer, pike, raven, chevron, talon, oldFriend   // the order of the select ship menu
+    case manta, dart, kite, flatKite, stinger, pincer, pike, raven, chevron, halo, ember, cyclops, kestrel, spade, condor, swallow, lantern, talon, oldFriend   // the order of the select ship menu
 
     var title: String {
         switch self {
@@ -18,6 +18,14 @@ enum Ship: String, CaseIterable {
         case .pike: return "PIKE"
         case .raven: return "RAVEN"
         case .chevron: return "CHEVRON"
+        case .halo: return "HALO"
+        case .ember: return "EMBER"
+        case .cyclops: return "CYCLOPS"
+        case .kestrel: return "KESTREL"
+        case .spade: return "SPADE"
+        case .condor: return "CONDOR"
+        case .swallow: return "SWALLOW"
+        case .lantern: return "LANTERN"
         case .oldFriend: return "OLD FRIEND"
         }
     }
@@ -103,6 +111,65 @@ enum Ship: String, CaseIterable {
             return [CGPoint(x: 11, y: 2.6), CGPoint(x: -5.2, y: 11.5), CGPoint(x: -9.3, y: 11.3), CGPoint(x: -11.5, y: 7.5),
                     CGPoint(x: -5.5, y: 0), CGPoint(x: -11.5, y: -7.5), CGPoint(x: -9.3, y: -11.3),
                     CGPoint(x: -5.2, y: -11.5), CGPoint(x: 11, y: -2.6)]
+        case .halo:
+            // A long nose, a wide back with two fins, and an engine block.
+            return [CGPoint(x: 13, y: 0), CGPoint(x: 9.6, y: 2.9), CGPoint(x: 6, y: 3.5), CGPoint(x: 5.7, y: 2.6),
+                    CGPoint(x: -0.4, y: 3.6), CGPoint(x: -2, y: 5.9), CGPoint(x: -5.4, y: 8.2), CGPoint(x: -11, y: 8.2),
+                    CGPoint(x: -11, y: 6.8), CGPoint(x: -8.8, y: 6.8), CGPoint(x: -8.8, y: 2.9), CGPoint(x: -11, y: 2.8),
+                    CGPoint(x: -12.5, y: 1.8), CGPoint(x: -12.5, y: -1.8), CGPoint(x: -11, y: -2.8), CGPoint(x: -8.8, y: -2.9),
+                    CGPoint(x: -8.8, y: -6.8), CGPoint(x: -11, y: -6.8), CGPoint(x: -11, y: -8.2), CGPoint(x: -5.4, y: -8.2),
+                    CGPoint(x: -2, y: -5.9), CGPoint(x: -0.4, y: -3.6), CGPoint(x: 5.7, y: -2.6), CGPoint(x: 6, y: -3.5),
+                    CGPoint(x: 9.6, y: -2.9)]
+        case .ember:
+            // A pointed front, short wide wings, and a broad engine at the back.
+            return [CGPoint(x: 13, y: 0.8), CGPoint(x: 10.5, y: 1.7), CGPoint(x: 6.2, y: 4.1), CGPoint(x: 4, y: 4.8),
+                    CGPoint(x: 0.9, y: 7.2), CGPoint(x: 0.1, y: 9.7), CGPoint(x: -4.8, y: 10), CGPoint(x: -7.5, y: 6.2),
+                    CGPoint(x: -10.7, y: 5.6), CGPoint(x: -10.7, y: 3.6), CGPoint(x: -12, y: 1.7), CGPoint(x: -12, y: -1.7),
+                    CGPoint(x: -10.7, y: -3.6), CGPoint(x: -10.7, y: -5.6), CGPoint(x: -7.5, y: -6.2), CGPoint(x: -4.8, y: -10),
+                    CGPoint(x: 0.1, y: -9.7), CGPoint(x: 0.9, y: -7.2), CGPoint(x: 4, y: -4.8), CGPoint(x: 6.2, y: -4.1),
+                    CGPoint(x: 10.5, y: -1.7), CGPoint(x: 13, y: -0.8)]
+        case .cyclops:
+            // A wide chevron with small fins at the wing tips.
+            return [CGPoint(x: 13, y: 0.9), CGPoint(x: 10.3, y: 2.2), CGPoint(x: 3.5, y: 5.9), CGPoint(x: -5.2, y: 9.9),
+                    CGPoint(x: -6.6, y: 10.9), CGPoint(x: -10.8, y: 10.9), CGPoint(x: -10.8, y: 10.1), CGPoint(x: -8.4, y: 9.9),
+                    CGPoint(x: -4, y: 0), CGPoint(x: -8.4, y: -9.9), CGPoint(x: -10.8, y: -10.1), CGPoint(x: -10.8, y: -10.9),
+                    CGPoint(x: -6.6, y: -10.9), CGPoint(x: -5.2, y: -9.9), CGPoint(x: 3.5, y: -5.9), CGPoint(x: 10.3, y: -2.2),
+                    CGPoint(x: 13, y: -0.9)]
+        case .kestrel:
+            // A long chevron with two small fins near the nose.
+            return [CGPoint(x: 13, y: 1), CGPoint(x: 11.9, y: 1.5), CGPoint(x: 9.4, y: 3.8), CGPoint(x: 8.2, y: 3.8),
+                    CGPoint(x: 8.2, y: 2.8), CGPoint(x: -8, y: 9.4), CGPoint(x: -10.8, y: 8.6), CGPoint(x: -11.6, y: 6),
+                    CGPoint(x: -6.2, y: 0), CGPoint(x: -11.6, y: -6), CGPoint(x: -10.8, y: -8.6), CGPoint(x: -8, y: -9.4),
+                    CGPoint(x: 8.2, y: -2.8), CGPoint(x: 8.2, y: -3.8), CGPoint(x: 9.4, y: -3.8), CGPoint(x: 11.9, y: -1.5),
+                    CGPoint(x: 13, y: -1)]
+        case .spade:
+            // A pointed nose, two broad wings, and a narrow tail.
+            return [CGPoint(x: 13, y: 0), CGPoint(x: -0.5, y: 8.9), CGPoint(x: -4.1, y: 9.1), CGPoint(x: -6, y: 7.4),
+                    CGPoint(x: -5.8, y: 2.9), CGPoint(x: -9, y: 2.7), CGPoint(x: -10, y: 1.5), CGPoint(x: -12, y: 1.3),
+                    CGPoint(x: -12, y: -1.3), CGPoint(x: -10, y: -1.5), CGPoint(x: -9, y: -2.7), CGPoint(x: -5.8, y: -2.9),
+                    CGPoint(x: -6, y: -7.4), CGPoint(x: -4.1, y: -9.1), CGPoint(x: -0.5, y: -8.9)]
+        case .condor:
+            // Very wide wings, a pointed nose, and a round back.
+            return [CGPoint(x: 9.5, y: 0), CGPoint(x: 6.6, y: 3.6), CGPoint(x: 4.7, y: 4), CGPoint(x: -2.4, y: 13.2),
+                    CGPoint(x: -4.9, y: 13.2), CGPoint(x: -5.5, y: 3.4), CGPoint(x: -7.4, y: 3), CGPoint(x: -9.2, y: 1.4),
+                    CGPoint(x: -9.2, y: -1.4), CGPoint(x: -7.4, y: -3), CGPoint(x: -5.5, y: -3.4), CGPoint(x: -4.9, y: -13.2),
+                    CGPoint(x: -2.4, y: -13.2), CGPoint(x: 4.7, y: -4), CGPoint(x: 6.6, y: -3.6)]
+        case .swallow:
+            // A long nose, two fins at the back, and an engine between them.
+            return [CGPoint(x: 13, y: 1.2), CGPoint(x: 9, y: 3.1), CGPoint(x: 6.3, y: 3.6), CGPoint(x: 1.8, y: 5.6),
+                    CGPoint(x: -3, y: 7.8), CGPoint(x: -5.2, y: 8.9), CGPoint(x: -7, y: 8.7), CGPoint(x: -11, y: 6.2),
+                    CGPoint(x: -10.6, y: 5.2), CGPoint(x: -6.8, y: 3.6), CGPoint(x: -8.2, y: 2.8), CGPoint(x: -11.8, y: 2.2),
+                    CGPoint(x: -11.8, y: -2.2), CGPoint(x: -8.2, y: -2.8), CGPoint(x: -6.8, y: -3.6), CGPoint(x: -10.6, y: -5.2),
+                    CGPoint(x: -11, y: -6.2), CGPoint(x: -7, y: -8.7), CGPoint(x: -5.2, y: -8.9), CGPoint(x: -3, y: -7.8),
+                    CGPoint(x: 1.8, y: -5.6), CGPoint(x: 6.3, y: -3.6), CGPoint(x: 9, y: -3.1), CGPoint(x: 13, y: -1.2)]
+        case .lantern:
+            // A blunt nose, wide wings, and a narrow tail.
+            return [CGPoint(x: 13, y: 1.2), CGPoint(x: 12.3, y: 2.4), CGPoint(x: 9.9, y: 2.9), CGPoint(x: 6.4, y: 3.6),
+                    CGPoint(x: 4.6, y: 5), CGPoint(x: -1.6, y: 12.4), CGPoint(x: -5, y: 12.4), CGPoint(x: -6.2, y: 11),
+                    CGPoint(x: -4.8, y: 4.4), CGPoint(x: -8, y: 3.4), CGPoint(x: -11.2, y: 2.4), CGPoint(x: -11.8, y: 1),
+                    CGPoint(x: -11.8, y: -1), CGPoint(x: -11.2, y: -2.4), CGPoint(x: -8, y: -3.4), CGPoint(x: -4.8, y: -4.4),
+                    CGPoint(x: -6.2, y: -11), CGPoint(x: -5, y: -12.4), CGPoint(x: -1.6, y: -12.4), CGPoint(x: 4.6, y: -5),
+                    CGPoint(x: 6.4, y: -3.6), CGPoint(x: 9.9, y: -2.9), CGPoint(x: 12.3, y: -2.4), CGPoint(x: 13, y: -1.2)]
         case .oldFriend:
             // A cone with a flat nose, and a grey engine block that gets narrower to the back.
             return [CGPoint(x: 10.5, y: 4.2), CGPoint(x: -5.5, y: 10.5), CGPoint(x: -9, y: 10.5), CGPoint(x: -12.3, y: 7),
@@ -129,6 +196,39 @@ enum Ship: String, CaseIterable {
             var points = outline
             points[6] = CGPoint(x: -7.5, y: 0)   // a shallower valley than the hull
             return points
+        case .halo:
+            return [CGPoint(x: 13, y: 0), CGPoint(x: 9.6, y: 2.9), CGPoint(x: 6, y: 3.5), CGPoint(x: -0.4, y: 3.6),
+                    CGPoint(x: -5.4, y: 8.2), CGPoint(x: -11, y: 8.2), CGPoint(x: -12.5, y: 1.8), CGPoint(x: -12.5, y: -1.8),
+                    CGPoint(x: -11, y: -8.2), CGPoint(x: -5.4, y: -8.2), CGPoint(x: -0.4, y: -3.6), CGPoint(x: 6, y: -3.5),
+                    CGPoint(x: 9.6, y: -2.9)]
+        case .ember:
+            return [CGPoint(x: 13, y: 0.8), CGPoint(x: 10.5, y: 1.7), CGPoint(x: 4, y: 4.8), CGPoint(x: 0.1, y: 9.7),
+                    CGPoint(x: -4.8, y: 10), CGPoint(x: -10.7, y: 5.6), CGPoint(x: -12, y: 1.7), CGPoint(x: -12, y: -1.7),
+                    CGPoint(x: -10.7, y: -5.6), CGPoint(x: -4.8, y: -10), CGPoint(x: 0.1, y: -9.7), CGPoint(x: 4, y: -4.8),
+                    CGPoint(x: 10.5, y: -1.7), CGPoint(x: 13, y: -0.8)]
+        case .cyclops:
+            return [CGPoint(x: 13, y: 0.9), CGPoint(x: 10.3, y: 2.2), CGPoint(x: 3.5, y: 5.9), CGPoint(x: -6.6, y: 10.9),
+                    CGPoint(x: -10.8, y: 10.9), CGPoint(x: -4, y: 0), CGPoint(x: -10.8, y: -10.9), CGPoint(x: -6.6, y: -10.9),
+                    CGPoint(x: 3.5, y: -5.9), CGPoint(x: 10.3, y: -2.2), CGPoint(x: 13, y: -0.9)]
+        case .kestrel:
+            return [CGPoint(x: 13, y: 1), CGPoint(x: 9.4, y: 3.8), CGPoint(x: -8, y: 9.4), CGPoint(x: -10.8, y: 8.6),
+                    CGPoint(x: -11.6, y: 6), CGPoint(x: -6.2, y: 0), CGPoint(x: -11.6, y: -6), CGPoint(x: -10.8, y: -8.6),
+                    CGPoint(x: -8, y: -9.4), CGPoint(x: 9.4, y: -3.8), CGPoint(x: 13, y: -1)]
+        case .spade:
+            return [CGPoint(x: 13, y: 0), CGPoint(x: -0.5, y: 8.9), CGPoint(x: -4.1, y: 9.1), CGPoint(x: -6, y: 7.4),
+                    CGPoint(x: -7.6, y: 3), CGPoint(x: -12, y: 1.3), CGPoint(x: -12, y: -1.3), CGPoint(x: -7.6, y: -3),
+                    CGPoint(x: -6, y: -7.4), CGPoint(x: -4.1, y: -9.1), CGPoint(x: -0.5, y: -8.9)]
+        case .swallow:
+            return [CGPoint(x: 13, y: 1.2), CGPoint(x: 9, y: 3.1), CGPoint(x: 1.8, y: 5.6), CGPoint(x: -5.2, y: 8.9),
+                    CGPoint(x: -7, y: 8.7), CGPoint(x: -11, y: 6.2), CGPoint(x: -11.8, y: 2.2), CGPoint(x: -11.8, y: -2.2),
+                    CGPoint(x: -11, y: -6.2), CGPoint(x: -7, y: -8.7), CGPoint(x: -5.2, y: -8.9), CGPoint(x: 1.8, y: -5.6),
+                    CGPoint(x: 9, y: -3.1), CGPoint(x: 13, y: -1.2)]
+        case .lantern:
+            return [CGPoint(x: 13, y: 1.2), CGPoint(x: 12.3, y: 2.4), CGPoint(x: 4.6, y: 5), CGPoint(x: -1.6, y: 12.4),
+                    CGPoint(x: -5, y: 12.4), CGPoint(x: -6.2, y: 11), CGPoint(x: -5.4, y: 5), CGPoint(x: -11.2, y: 2.4),
+                    CGPoint(x: -11.8, y: 1), CGPoint(x: -11.8, y: -1), CGPoint(x: -11.2, y: -2.4), CGPoint(x: -5.4, y: -5),
+                    CGPoint(x: -6.2, y: -11), CGPoint(x: -5, y: -12.4), CGPoint(x: -1.6, y: -12.4), CGPoint(x: 4.6, y: -5),
+                    CGPoint(x: 12.3, y: -2.4), CGPoint(x: 13, y: -1.2)]
         default:
             return outline
         }
@@ -164,6 +264,22 @@ enum Ship: String, CaseIterable {
     /// A ship with a band has no grey back section and no dark line.
     var hasBand: Bool { self == .chevron }
 
+    /// The paint of a ship whose red parts roll (see ShipPaint.swift). `nil` for the other ships. A ship with paint
+    /// has no grey back section, no dark line and no cockpit window.
+    var paint: ShipPaint? {
+        switch self {
+        case .halo: return .halo
+        case .ember: return .ember
+        case .cyclops: return .cyclops
+        case .kestrel: return .kestrel
+        case .spade: return .spade
+        case .condor: return .condor
+        case .swallow: return .swallow
+        case .lantern: return .lantern
+        default: return nil
+        }
+    }
+
     /// The part of a panel that faces the player, or nil if it is on the far side. `phase` is the roll in radians.
     /// `start` and `end` are the share of the band's length (0 = front edge, 1 = rear edge).
     /// All points are inside the hull, so the band needs no clipping.
@@ -188,7 +304,7 @@ enum Ship: String, CaseIterable {
     }
 
     /// False for a ship without the round cockpit window.
-    var hasWindow: Bool { self != .chevron }
+    var hasWindow: Bool { self != .chevron && paint == nil }
 
     /// Where the round cockpit window sits along the hull (x, in points at scale 1).
     var windowX: CGFloat {

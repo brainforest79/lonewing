@@ -218,7 +218,7 @@ final class GameScene: SKScene {
     static let slowStartMeters: CGFloat = 1350
     private var levelLength: CGFloat { GameScene.levelLength }
     // The name of a place on the journey: fade in, stay, fade out (seconds), and its highest alpha.
-    private let placeSlideTime: TimeInterval = 0.8   // the name slides from the middle to the corner
+    private let placeMiddleFade: TimeInterval = 1.2  // the name in the middle fades away in this time
     private let placeHold: TimeInterval = 1.8
     private let placeFadeOut: TimeInterval = 0.35
     private let placeAlpha: CGFloat = 0.6
@@ -319,7 +319,39 @@ final class GameScene: SKScene {
         /// The edge heights without the sharp teeth, so the teeth do not pile up along the terrain.
         var floorBase: CGFloat? = nil
         var ceilBase: CGFloat? = nil
+        /// True for the points of a high pass (no rocks and no missiles there). Not part of a ghost run.
+        var isPass = false
+        // Only for the picture (sharp edges): random numbers per edge point, and the drawn result, which is
+        // worked out once when both neighbors exist. Not part of the collision, the Versus course or a ghost run.
+        var floorCut: CGFloat = .random(in: 0...1)
+        var floorShift: CGFloat = .random(in: -1...1)
+        var ceilCut: CGFloat = .random(in: 0...1)
+        var ceilShift: CGFloat = .random(in: -1...1)
+        var floorLook: EdgeLook? = nil
+        var ceilLook: EdgeLook? = nil
     }
+    /// The drawn version of one edge point: height and x offset, whether it is a tip, and the extra notch
+    /// (x offset from this point, height) between this tip and the next one, if both are tips.
+    private struct EdgeLook {
+        var height: CGFloat
+        var dx: CGFloat
+        var isTip: Bool
+        var notch: CGPoint? = nil
+        var notchDone = false
+    }
+    /// Sharp tunnel walls. The drawn edge is never nearer to the open space than the collision line.
+    private enum WallLook {
+        static let tipLower: CGFloat = 3            // tips are drawn this much deeper (the sharp miter corner reaches farther)
+        static let valleyBase: CGFloat = 0.05       // valley depth = H * (valleyBase + valleySpread * cut) ...
+        static let valleySpread: CGFloat = 0.07
+        static let valleyMaxFraction: CGFloat = 0.65 // ... but at most this part of the wall height
+        static let valleyShift: CGFloat = 10        // sideways move of a valley, at full depth
+        static let notchBase: CGFloat = 0.05        // notch between two tips: H * (notchBase + notchSpread * cut)
+        static let notchSpread: CGFloat = 0.04
+        static let notchShift: CGFloat = 6
+        static let leftExtension: CGFloat = 40      // the wall path starts this far left of the first point
+    }
+    private var sharpEdgesShown = BackgroundStyle.hasSharpEdges
     private var segments: [Segment] = []
     // The terrain is made of straight slopes that change direction now and then (zigzags).
     private var floorSlope: CGFloat = 0
@@ -330,6 +362,10 @@ final class GameScene: SKScene {
     private var sectionLeft = 0
     private var floorBand: ClosedRange<CGFloat> = 0...0
     private var toothPhase = false
+    // High pass: the points of the current pass that are not used yet, and the seconds of normal tunnel before the next one.
+    private var passPoints: [(floor: Double, ceil: Double)] = []
+    private var passWait: Double = 0
+    private var isWallTest = false   // debug menu WALL TEST, read once when the run starts
     private let toothHeight: CGFloat = CourseRules.toothHeight   // tallest wall tooth, as a part of the screen height
     private var ceilBand: ClosedRange<CGFloat> = 0...0
 
@@ -639,6 +675,9 @@ final class GameScene: SKScene {
         let verticalFactor: CGFloat   // how much the layer follows the ship's height
         let brightness: CGFloat
         var offset: CGFloat = 0
+        /// The two looks of the ridge (same phases); a tap on SHARP EDGES only swaps node.path.
+        var sharpPath: CGPath? = nil
+        var oldPath: CGPath? = nil
     }
     private var parallaxLayers: [ParallaxLayer] = []
 
@@ -776,7 +815,9 @@ final class GameScene: SKScene {
     private let bestLabel = SKLabelNode(fontNamed: "Menlo")
     private let streakLabel = SKLabelNode(fontNamed: "Menlo-Bold")   // Sprint: near misses in a row
     private let streakBig = SKLabelNode(fontNamed: "Menlo-Bold")     // the same, large and dimmed in the middle
-    private let placeLabel = SKLabelNode()                           // the name of a place on the journey
+    private let placeLabel = SKLabelNode()                           // the name of a place on the journey (bottom right corner)
+    private let placeMiddleLabel = SKLabelNode()                     // the same name in the middle; it only fades away
+    private var currentPlaceName: String?                            // the name in the corner (nil: none there)
     private var nextPlaceIndex = 0                                   // the next place in `journeyPlaces`
     private let milestoneLabel = SKLabelNode()                       // the distance in the middle, every 520 LY
     private var lastMilestone = 0                                    // the last multiple of 520 LY that was passed
@@ -795,6 +836,7 @@ final class GameScene: SKScene {
     private let medalMoment = SKNode()                  // the picture and the text in the middle of the screen
     private let medalMomentPicture = SKSpriteNode()
     private let medalMomentLabel = SKLabelNode()
+    private let medalMomentName = SKLabelNode()      // a place medal: the name of the place under the picture
     private var medalTextures: [Medal: SKTexture] = [:] // loaded one time in setUp
     private var medalShowing: Medal?                    // on the screen now
     private var medalQueue: [Medal] = []                // waiting for the one on the screen
@@ -1101,6 +1143,12 @@ final class GameScene: SKScene {
         placeLabel.alpha = 0
         placeLabel.isHidden = true
         cam.addChild(placeLabel)
+        placeMiddleLabel.horizontalAlignmentMode = .right
+        placeMiddleLabel.verticalAlignmentMode = .center
+        placeMiddleLabel.zPosition = 2.5
+        placeMiddleLabel.alpha = 0
+        placeMiddleLabel.isHidden = true
+        cam.addChild(placeMiddleLabel)
 
         // The distance, every 520 LY: in the middle, behind the rocks (3) and the ship (5).
         milestoneLabel.horizontalAlignmentMode = .center
@@ -1119,7 +1167,10 @@ final class GameScene: SKScene {
         medalMomentLabel.horizontalAlignmentMode = .center
         medalMomentLabel.verticalAlignmentMode = .center
         medalMomentLabel.position = milestoneLabel.position
+        medalMomentName.horizontalAlignmentMode = .center
+        medalMomentName.verticalAlignmentMode = .center
         medalMoment.addChild(medalMomentPicture)
+        medalMoment.addChild(medalMomentName)
         medalMoment.addChild(medalMomentLabel)
         medalMoment.zPosition = 2.5
         medalMoment.alpha = 0
@@ -1784,6 +1835,7 @@ final class GameScene: SKScene {
     private let hullSplit = SKCropNode()
     /// The rolling band of CHEVRON (nil for the other ships).
     private var shipBand: ShipBand?
+    private var shipPaint: ShipPaintNode?
 
     private func updateHullSplit(for selected: Ship) {
         let outline = selected.path(scale: 1)
@@ -1796,6 +1848,7 @@ final class GameScene: SKScene {
         hullSplit.maskNode = mask
         hullSplit.removeAllChildren()
         shipBand = nil
+        shipPaint = nil
 
         if selected.hasBand {
             // A ship with a band has no grey section and no dark line.
@@ -1803,6 +1856,14 @@ final class GameScene: SKScene {
             band.update(phase: bandRolls ? windowPhase : 0)
             shipBand = band
             hullSplit.addChild(band)
+            return
+        }
+        if let paint = selected.paint {
+            // A painted ship has no grey section and no dark line. The mask of hullSplit keeps the paint in the hull.
+            let node = ShipPaintNode(paint: paint, scale: 1)
+            node.update(phase: bandRolls ? windowPhase : 0)
+            shipPaint = node
+            hullSplit.addChild(node)
             return
         }
 
@@ -1824,7 +1885,7 @@ final class GameScene: SKScene {
     private let windowRadius: CGFloat = 2.6
     private var windowX: CGFloat = 2.5
     private let windowSpinRate: CGFloat = 0.025   // radians per point of vertical travel
-    private let bandRolls = true                  // false: the band of CHEVRON does not move
+    private let bandRolls = true                  // false: the red parts of the ships do not move
     /// Clipped to the hull outline, so the window never sticks out past the edge.
     private let windowCrop = SKCropNode()
     private let windowNode = SKNode()
@@ -1884,6 +1945,11 @@ final class GameScene: SKScene {
             band.zPosition = 1
             shape.addChild(band)
         }
+        if let paint = ship.paint {
+            let node = ShipPaintNode(paint: paint, scale: 3.2)   // at rest all the paint is inside the hull
+            node.zPosition = 1
+            shape.addChild(node)
+        }
         return shape
     }
 
@@ -1917,7 +1983,7 @@ final class GameScene: SKScene {
             preview.name = "preview"
             let label = SKLabelNode()
             label.name = "title"
-            label.attributedText = spaced(ship.title, size: 13, weight: .regular)
+            label.attributedText = spaced(ship.title, size: 14, weight: .regular)
             label.verticalAlignmentMode = .top
             label.position = CGPoint(x: 0, y: -66)
             node.addChild(frame)
@@ -1929,20 +1995,21 @@ final class GameScene: SKScene {
     }
 
     private func layoutShipsPanel() {
+        let total = shipCells.count
+        let titleY = size.height * (total > 14 ? 0.4 : 0.3)   // three rows need more space
         shipsBackground.size = CGSize(width: size.width + 80, height: size.height + 80)
         shipsTitle.attributedText = spaced("SELECT SHIP", size: min(size.height * 0.1, 40), weight: .light)
-        shipsTitle.position = CGPoint(x: 0, y: size.height * 0.3)
+        shipsTitle.position = CGPoint(x: 0, y: titleY)
 
         let inset = max(24, safeInset(.left) + 8)
         shipsCloseBox.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
         shipsCloseBox.position = CGPoint(x: -size.width / 2 + inset + 22, y: size.height / 2 - 52)
 
-        // One row for up to five ships, otherwise two rows (first row on top).
-        let total = shipCells.count
-        let rows = total > 5 ? 2 : 1
+        // One row for up to five ships, two rows for up to 14, otherwise three rows (first row on top).
+        let rows = total > 14 ? 3 : total > 5 ? 2 : 1
         let columns = (total + rows - 1) / rows
         let cellWidth = min(size.width * 0.25, 190, (size.width - inset * 2) / CGFloat(columns))
-        let top = size.height * 0.3 - min(size.height * 0.1, 40) / 2 - 14
+        let top = titleY - min(size.height * 0.1, 40) / 2 - 14
         let bottom = -size.height / 2 + 22
         let rowHeight = min(170, (top - bottom) / CGFloat(rows))
         let cellScale = min(1, cellWidth / 160, rowHeight / 142)
@@ -2603,6 +2670,11 @@ final class GameScene: SKScene {
         if state == .ready {
             if TrailConfig.current != trailConfig { applyTrailStyle() }
             if BackgroundStyle.current != backgroundStyle { buildLandscape() }
+            // Only swaps the ridge paths; the landscape is not rebuilt, so nothing jumps. The walls read the property.
+            if BackgroundStyle.hasSharpEdges != sharpEdgesShown {
+                sharpEdgesShown = BackgroundStyle.hasSharpEdges
+                for layer in parallaxLayers { layer.node.path = sharpEdgesShown ? layer.sharpPath : layer.oldPath }
+            }
             // Only hide or show the squares; the landscape is not rebuilt, so the ridges stay put.
             if BackgroundStyle.showsSquares != squaresShown {
                 squaresShown = BackgroundStyle.showsSquares
@@ -3073,6 +3145,13 @@ final class GameScene: SKScene {
         sectionLeft = 0
         floorRun = 0
         ceilRun = 0
+        passPoints.removeAll()
+        passWait = firstPassWait()
+    }
+
+    /// Seconds of normal tunnel before the first high pass of a run (1 s in the WALL TEST of a debug build).
+    private func firstPassWait() -> Double {
+        isWallTest ? 1 : Double.random(in: HighPass.firstWait)
     }
 
     /// Adds the ship's y for every full meter that distance has passed (interpolated inside a frame).
@@ -3352,33 +3431,89 @@ final class GameScene: SKScene {
 
     // MARK: - Names of places
 
-    /// Shows the name of a place near the bottom edge: fades in, stays, fades out. A name that comes while
-    /// another one is still there replaces it at once.
-    private func showPlaceName(_ name: String) {
+    /// The text of a place name (the MILKY WAY CENTER one is gold).
+    private func placeText(_ shown: String, finalName: String) -> NSAttributedString {
         let gold = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
-        let text = NSMutableAttributedString(attributedString: spaced(name, size: 15, weight: .bold))
-        if name == "MILKY WAY CENTER" {
+        let text = NSMutableAttributedString(attributedString: spaced(shown, size: 15, weight: .bold))
+        if finalName == "MILKY WAY CENTER" {
             text.addAttribute(.foregroundColor, value: gold, range: NSRange(location: 0, length: text.length))
         }
-        placeLabel.removeAllActions()
-        placeLabel.attributedText = withoutTrailingKern(text)
+        return withoutTrailingKern(text)
+    }
+
+    /// Shows the name of a place. In the middle (beside the dotted line) the name shows and fades away. In the
+    /// bottom right corner the name stays until the next place replaces it: the first name fades in there, a
+    /// later one is written over the old one with flipping letters (as "THE JOURNEY" turns into "THE DATES").
+    private func showPlaceName(_ name: String) {
         // Blackout: above the dark layer (3.5) but fainter, so a rock stays visible through the letters.
         let highest = isBlackout ? placeAlphaBlackout : placeAlpha
-        placeLabel.zPosition = isBlackout ? 3.6 : 2.5
-        placeLabel.setScale(1)
-        let width = placeLabel.frame.width
+        let zPosition: CGFloat = isBlackout ? 3.6 : 2.5
         let room = size.width * 0.5
-        if width > room { placeLabel.setScale(room / width) }
-        // The name stays in the corner until the next place replaces it (or the run ends).
-        // It starts where the name stands beside the dotted line (the middle of the screen) and slides to the
-        // corner, dimming on the way.
-        let home = CGPoint(x: size.width / 2 - 24, y: -size.height / 2 + 28)
-        placeLabel.position = CGPoint(x: ship.position.x + 14 + placeLabel.frame.width - size.width / 2, y: 0)
-        placeLabel.alpha = 1
+        let previous = currentPlaceName
+        currentPlaceName = name
+
+        // The middle: where the name stands beside the dotted line. It does not move; it fades away.
+        // A place with a medal shows its name under the medal instead (see showNextMedalMoment).
+        placeMiddleLabel.removeAllActions()
+        placeMiddleLabel.alpha = 0
+        placeMiddleLabel.isHidden = true
+        if Medal.place(named: name) == nil || isVersusRun {
+            placeMiddleLabel.attributedText = placeText(name, finalName: name)
+            placeMiddleLabel.zPosition = zPosition
+            placeMiddleLabel.setScale(1)
+            let width = placeMiddleLabel.frame.width
+            if width > room { placeMiddleLabel.setScale(room / width) }
+            placeMiddleLabel.position = CGPoint(x: ship.position.x + 14 + placeMiddleLabel.frame.width - size.width / 2, y: 0)
+            placeMiddleLabel.alpha = 1
+            placeMiddleLabel.isHidden = false
+            placeMiddleLabel.run(.sequence([
+                .fadeAlpha(to: 0, duration: placeMiddleFade),
+                .run { [weak self] in self?.placeMiddleLabel.isHidden = true }
+            ]))
+        }
+
+        // The corner.
+        placeLabel.removeAllActions()
+        placeLabel.attributedText = placeText(name, finalName: name)
+        placeLabel.zPosition = zPosition
+        placeLabel.setScale(1)
+        if placeLabel.frame.width > room { placeLabel.setScale(room / placeLabel.frame.width) }
+        placeLabel.position = CGPoint(x: size.width / 2 - 24, y: -size.height / 2 + 28)
         placeLabel.isHidden = false
-        let slide = SKAction.move(to: home, duration: placeSlideTime)
-        slide.timingMode = .easeInEaseOut
-        placeLabel.run(.group([slide, .fadeAlpha(to: highest, duration: placeSlideTime)]))
+        if let previous, placeLabel.alpha > 0.05 {
+            placeLabel.alpha = highest
+            scramblePlaceName(from: previous, to: name)
+        } else {
+            placeLabel.alpha = 0
+            placeLabel.run(.fadeAlpha(to: highest, duration: 0.5))
+        }
+    }
+
+    /// The letters of the old name flip through random ones and settle one by one, from left to right
+    /// (the same steps as the header of the journey screen).
+    private func scramblePlaceName(from old: String, to target: String) {
+        let from = Array(old)
+        let to = Array(target)
+        let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        let frames = 18
+        var steps: [SKAction] = []
+        for frame in 1...frames {
+            // Each position settles at its own frame, from left to right.
+            let length = from.count + (to.count - from.count) * frame / frames
+            var shown = ""
+            for i in 0..<length {
+                let settled = frame * max(to.count, 1) / frames > i
+                if settled, i < to.count { shown.append(to[i]) }
+                else if i < to.count, to[i] == " " { shown.append(" ") }
+                else { shown.append(letters.randomElement() ?? "X") }
+            }
+            let text = placeText(shown, finalName: target)
+            steps.append(.run { [weak self] in self?.placeLabel.attributedText = text })
+            steps.append(.wait(forDuration: 0.035))
+        }
+        let final = placeText(target, finalName: target)
+        steps.append(.run { [weak self] in self?.placeLabel.attributedText = final })
+        placeLabel.run(.sequence(steps), withKey: "scramble")
     }
 
     /// A crash or a finish: the name goes away quickly.
@@ -3387,6 +3522,9 @@ final class GameScene: SKScene {
         milestoneLabel.run(.fadeAlpha(to: 0, duration: 0.2))
         placeLabel.removeAllActions()
         placeLabel.run(.fadeAlpha(to: 0, duration: 0.2))
+        placeMiddleLabel.removeAllActions()
+        placeMiddleLabel.run(.fadeAlpha(to: 0, duration: 0.2))
+        currentPlaceName = nil
     }
 
     private func hidePlaceNameNow() {
@@ -3396,6 +3534,10 @@ final class GameScene: SKScene {
         placeLabel.removeAllActions()
         placeLabel.alpha = 0
         placeLabel.isHidden = true
+        placeMiddleLabel.removeAllActions()
+        placeMiddleLabel.alpha = 0
+        placeMiddleLabel.isHidden = true
+        currentPlaceName = nil
     }
 
     /// Shows the next place when the ship reaches it. Only the next one is checked, not the whole list.
@@ -3558,14 +3700,22 @@ final class GameScene: SKScene {
         let medal = medalQueue.removeFirst()
         medalShowing = medal
         medalMomentPicture.texture = medalTextures[medal]
-        if let ly = medal.placeLightYears {
-            // A place: the distance in the style of the milestone (the name comes from showPlaceName).
+        if let ly = medal.placeLightYears, let name = medal.placeName {
+            // A place: the picture, the name of the place under it and under that the distance.
             let gold = UIColor(red: 0.96, green: 0.75, blue: 0.14, alpha: 1)
-            let text = NSMutableAttributedString(attributedString: spaced(lightYearsText(ly), size: 48, weight: .light))
-            text.append(spaced(" LY", size: 48, weight: .light, color: gold))
+            medalMomentName.attributedText = withoutTrailingKern(
+                spaced(name, size: 18, weight: .bold, color: name == "MILKY WAY CENTER" ? gold : .white))
+            medalMomentName.position = CGPoint(x: 0, y: 8)
+            medalMomentName.isHidden = false
+            fit(medalMomentName, toWidth: size.width * 0.9)
+            let text = NSMutableAttributedString(attributedString: spaced(lightYearsText(ly), size: 40, weight: .light))
+            text.append(spaced(" LY", size: 40, weight: .light, color: gold))
             medalMomentLabel.attributedText = text
+            medalMomentLabel.position = CGPoint(x: 0, y: -30)
         } else {
+            medalMomentName.isHidden = true
             medalMomentLabel.attributedText = withoutTrailingKern(spaced(medal.title, size: 20, weight: .bold))
+            medalMomentLabel.position = milestoneLabel.position
         }
         fit(medalMomentLabel, toWidth: size.width * 0.9)   // a long title gets smaller
         // Blackout: above the dark layer (3.5), like the milestone.
@@ -4232,6 +4382,7 @@ final class GameScene: SKScene {
             }
             updateWindow()
             shipBand?.update(phase: bandRolls ? windowPhase : 0)
+            shipPaint?.update(phase: bandRolls ? windowPhase : 0)
             if state == .playing {
                 // Full pitch shift at about 1.5 screen heights per second.
                 MusicPlayer.shared.updateThrusters(intensity: Float(shipVelocityY / (size.height * 1.5)))
@@ -4539,6 +4690,9 @@ final class GameScene: SKScene {
         ceilSlope = 0; ceilRun = 0
         // Start with a calm stretch of low ground and open sky.
         sectionLeft = 14
+        isWallTest = BackgroundStyle.hasWallTest && !isVersusRun   // same course on all phones in Versus
+        passPoints.removeAll()
+        passWait = firstPassWait()
         floorBand = (size.height * 0.05)...(size.height * 0.12)
         ceilBand = (-size.height * 0.08)...(-size.height * 0.08)
         var x = -segmentSpacing
@@ -4584,22 +4738,48 @@ final class GameScene: SKScene {
         // The open space between ground and ceiling never gets smaller than this.
         let minOpen = max(shipRadius * 9, h * tuning.minOpen)
 
-        if sectionLeft <= 0 { startSection() }
-        sectionLeft -= 1
+        let speed = Double(self.speed(at: runTime))
+        if passPoints.isEmpty, state == .playing { passWait -= Double(segmentSpacing) / speed }
+        if passPoints.isEmpty, sectionLeft <= 0 {
+            if passWait <= 0, state == .playing, !isBlackout, mode != .sprint, missiles.isEmpty {
+                // A high pass starts from the smooth heights of the last point.
+                passPoints = HighPass.points(height: Double(h), width: Double(size.width), speed: speed,
+                                             ease: tuning.passEase,
+                                             floor: Double(last.floorBase ?? last.floorH),
+                                             ceil: Double(last.ceilBase ?? last.ceilH),
+                                             random: { Double.random(in: 0..<1) })
+            } else {
+                startSection()
+            }
+        }
 
-        let f = stepEdge(last.floorBase ?? last.floorH, slope: &floorSlope, run: &floorRun,
+        let f: CGFloat
+        var c: CGFloat
+        let inPass = !passPoints.isEmpty
+        if inPass {
+            let p = passPoints.removeFirst()
+            f = CGFloat(p.floor); c = CGFloat(p.ceil)
+        } else {
+            sectionLeft -= 1
+            f = stepEdge(last.floorBase ?? last.floorH, slope: &floorSlope, run: &floorRun,
                          lower: floorBand.lowerBound, upper: floorBand.upperBound)
-        var c = stepEdge(last.ceilBase ?? last.ceilH, slope: &ceilSlope, run: &ceilRun,
+            c = stepEdge(last.ceilBase ?? last.ceilH, slope: &ceilSlope, run: &ceilRun,
                          lower: ceilBand.lowerBound, upper: ceilBand.upperBound)
-        c = min(c, max(0, h - minOpen - f))
+            c = min(c, max(0, h - minOpen - f))
+        }
         // Sharp teeth: every second point of a visible wall is pushed out a little (floor and ceiling
         // on opposite points). The walk above continues from the smooth value.
         toothPhase.toggle()
         let tooth = h * toothHeight
         let floorTooth = (toothPhase && f > 1) ? tooth * CGFloat.random(in: 0.4...1) : 0
         let ceilTooth = (!toothPhase && c > 1) ? tooth * CGFloat.random(in: 0.4...1) : 0
+        if inPass, passPoints.isEmpty {
+            // The pass is over: a new section starts, and the next pass comes after the gap.
+            sectionLeft = 0; floorRun = 0; ceilRun = 0
+            passWait = isWallTest ? Double.random(in: 2...3) : Double.random(in: tuning.passGap)
+        }
         return Segment(x: last.x + segmentSpacing, floorH: f + floorTooth, ceilH: c + ceilTooth,
-                       floorBase: f, ceilBase: c)
+                       floorBase: f, ceilBase: c, isPass: inPass)
     }
 
     /// Picks what the next stretch of terrain looks like: ground only, ceiling only,
@@ -4711,6 +4891,8 @@ final class GameScene: SKScene {
         let radius = isLarge ? rockRadius * shieldScale : rockRadius
         // A rock must never pop up on the visible screen.
         guard x - radius >= size.width else { return .onScreen }
+        // No rocks in a high pass.
+        if hasPass(from: x - radius - segmentSpacing, to: x + radius + segmentSpacing) { return .noRoom }
 
         // The highest ground and lowest ceiling under the rock.
         var floorTop: CGFloat = 0
@@ -4758,6 +4940,11 @@ final class GameScene: SKScene {
                                    isLarge: isLarge, spin: spin, outline: outline, drift: drift))
     }
 
+    /// Whether any point of a high pass lies between the screen x values `from` and `to`.
+    private func hasPass(from: CGFloat, to: CGFloat) -> Bool {
+        segments.contains { $0.isPass && $0.x >= from && $0.x <= to }
+    }
+
     /// Checks the whole flight of a drifting rock against the terrain. The terrain scrolls at speed 1 and the
     /// rock at `rockDriftSpeed`, so seen from the terrain the rock moves left by (rockDriftSpeed - 1) of the
     /// scrolled distance and up or down by slope * rockDriftSpeed of it.
@@ -4768,6 +4955,7 @@ final class GameScene: SKScene {
         while s <= end {
             let px = x - (rockDriftSpeed - 1) * s
             let py = y + slope * rockDriftSpeed * s
+            if hasPass(from: px - radius, to: px + radius) { return false }
             for dx in [-radius, 0, radius] {
                 let t = terrain(at: px + dx)
                 if py - radius < t.floorY + margin || py + radius > t.ceilY - margin { return false }
@@ -4922,7 +5110,8 @@ final class GameScene: SKScene {
             ceilBottom = min(ceilBottom, t.ceilY)
         }
         let low = floorTop + 30, high = ceilBottom - 30
-        guard low < high else { missileTimer = 1; return }   // no open lane right now: try again soon
+        // No missile while a high pass is on the screen or coming (the same as having no open lane).
+        guard low < high, !segments.contains(where: { $0.isPass }) else { missileTimer = 1; return }   // try again soon
         let y = min(max(ship.position.y + CGFloat.random(in: -70...70), low), high)
         showMissileWarning(atY: y, timeLeft: missileWarnTime)
     }
@@ -5283,18 +5472,86 @@ final class GameScene: SKScene {
         }
     }
 
+    /// The drawn look of one edge point (h = floorH or ceilH), worked out from its two neighbors.
+    private func edgeLook(h: CGFloat, prev: CGFloat, next: CGFloat, cut: CGFloat, shift: CGFloat) -> EdgeLook {
+        if h <= 1 { return EdgeLook(height: h, dx: 0, isTip: false) }                    // off the screen: unchanged
+        if h >= (prev + next) / 2 { return EdgeLook(height: h - WallLook.tipLower, dx: 0, isTip: true) }
+        let want = size.height * (WallLook.valleyBase + WallLook.valleySpread * cut)
+        let depth = min(want, WallLook.valleyMaxFraction * h)
+        return EdgeLook(height: h - depth, dx: WallLook.valleyShift * shift * depth / want, isTip: false)
+    }
+
+    /// The extra notch between a tip and the next tip: (x offset from the first point, height).
+    private func notchPoint(h1: CGFloat, h2: CGFloat, cut: CGFloat, shift: CGFloat) -> CGPoint {
+        let low = min(h1, h2)
+        let depth = min(size.height * (WallLook.notchBase + WallLook.notchSpread * cut), WallLook.valleyMaxFraction * low)
+        return CGPoint(x: segmentSpacing / 2 + WallLook.notchShift * shift, y: low - depth)
+    }
+
+    /// Fills in the sharp look of every point that has both neighbors and has no result yet. Done once per point,
+    /// so a wall does not change its shape when the first segment is removed.
+    private func updateWallLooks() {
+        guard segments.count >= 3 else { return }
+        for i in 1..<(segments.count - 1) {
+            let a = segments[i - 1], b = segments[i], c = segments[i + 1]
+            if b.floorLook == nil {
+                segments[i].floorLook = edgeLook(h: b.floorH, prev: a.floorH, next: c.floorH, cut: b.floorCut, shift: b.floorShift)
+            }
+            if b.ceilLook == nil {
+                segments[i].ceilLook = edgeLook(h: b.ceilH, prev: a.ceilH, next: c.ceilH, cut: b.ceilCut, shift: b.ceilShift)
+            }
+        }
+        for i in 1..<(segments.count - 2) {
+            let b = segments[i], c = segments[i + 1]
+            if var look = b.floorLook, !look.notchDone, let next = c.floorLook {
+                if look.isTip && next.isTip {
+                    look.notch = notchPoint(h1: b.floorH, h2: c.floorH, cut: b.floorCut, shift: b.floorShift)
+                }
+                look.notchDone = true
+                segments[i].floorLook = look
+            }
+            if var look = b.ceilLook, !look.notchDone, let next = c.ceilLook {
+                if look.isTip && next.isTip {
+                    look.notch = notchPoint(h1: b.ceilH, h2: c.ceilH, cut: b.ceilCut, shift: b.ceilShift)
+                }
+                look.notchDone = true
+                segments[i].ceilLook = look
+            }
+        }
+    }
+
     private func rebuildWalls() {
         guard let first = segments.first, let last = segments.last else { return }
         let top = CGMutablePath()
         let bottom = CGMutablePath()
 
-        top.move(to: CGPoint(x: first.x, y: size.height + 60))
-        bottom.move(to: CGPoint(x: first.x, y: -60))
-        for s in segments {
-            let t = CGPoint(x: s.x, y: size.height - s.ceilH)
-            let b = CGPoint(x: s.x, y: s.floorH)
-            top.addLine(to: t)
-            bottom.addLine(to: b)
+        if sharpEdgesShown {
+            updateWallLooks()
+            // Start left of the first point, at the height of its drawn point: a valley can move to the right.
+            let startX = first.x - WallLook.leftExtension
+            let firstTop = size.height - (first.ceilLook?.height ?? first.ceilH)
+            let firstBottom = first.floorLook?.height ?? first.floorH
+            top.move(to: CGPoint(x: startX, y: size.height + 60))
+            top.addLine(to: CGPoint(x: startX, y: firstTop))
+            bottom.move(to: CGPoint(x: startX, y: -60))
+            bottom.addLine(to: CGPoint(x: startX, y: firstBottom))
+            for s in segments {
+                // A point without a result yet is drawn at its normal position.
+                let c = s.ceilLook, f = s.floorLook
+                top.addLine(to: CGPoint(x: s.x + (c?.dx ?? 0), y: size.height - (c?.height ?? s.ceilH)))
+                if let n = c?.notch { top.addLine(to: CGPoint(x: s.x + n.x, y: size.height - n.y)) }
+                bottom.addLine(to: CGPoint(x: s.x + (f?.dx ?? 0), y: f?.height ?? s.floorH))
+                if let n = f?.notch { bottom.addLine(to: CGPoint(x: s.x + n.x, y: n.y)) }
+            }
+        } else {
+            top.move(to: CGPoint(x: first.x, y: size.height + 60))
+            bottom.move(to: CGPoint(x: first.x, y: -60))
+            for s in segments {
+                let t = CGPoint(x: s.x, y: size.height - s.ceilH)
+                let b = CGPoint(x: s.x, y: s.floorH)
+                top.addLine(to: t)
+                bottom.addLine(to: b)
+            }
         }
         top.addLine(to: CGPoint(x: last.x, y: size.height + 60))
         bottom.addLine(to: CGPoint(x: last.x, y: -60))
@@ -5335,6 +5592,7 @@ final class GameScene: SKScene {
         moonLight = nil
         backgroundStyle = BackgroundStyle.current
         squaresShown = BackgroundStyle.showsSquares
+        sharpEdgesShown = BackgroundStyle.hasSharpEdges
         sunShown = BackgroundElement.sun.isShown
         antaresShown = BackgroundElement.antares.isShown
         ringNebulaShown = BackgroundElement.ringNebula.isShown
@@ -5345,6 +5603,7 @@ final class GameScene: SKScene {
 
         // (speed factor, vertical factor, ridge height, brightness, wave counts)
         let specs: [(CGFloat, CGFloat, CGFloat, CGFloat, [Int])]
+        var peakDistances: [CGFloat] = []   // average distance between two peaks per layer (sharp ridges); CALM has none
         switch backgroundStyle {
         case .classic:
             specs = [
@@ -5352,6 +5611,7 @@ final class GameScene: SKScene {
                 (0.22, 0.06, 0.28, 0.325, [3, 7, 17]),
                 (0.38, 0.10, 0.22, 0.30, [4, 9, 23])
             ]
+            peakDistances = [52, 64, 66]
         case .calm:
             // Two layers of low, smooth rolling hills.
             specs = [
@@ -5364,18 +5624,27 @@ final class GameScene: SKScene {
                 (0.06, 0.02, 0.36, 0.11, [2, 6, 13, 29]),
                 (0.14, 0.04, 0.26, 0.07, [3, 8, 19, 37])
             ]
+            peakDistances = [50, 66]
         }
         for isTop in [true, false] {
             for (index, spec) in specs.enumerated() {
                 let node = SKShapeNode()
                 node.lineWidth = 0
                 node.strokeColor = .clear
-                node.path = ridgePath(isTop: isTop, height: size.height * spec.2, waves: spec.4, jagged: backgroundStyle != .calm)
+                // Both looks of the ridge come from the same phases.
+                let phases = spec.4.map { _ in CGFloat.random(in: 0..<(2 * .pi)) }
+                let oldPath = ridgePath(isTop: isTop, height: size.height * spec.2, waves: spec.4, phases: phases,
+                                        jagged: backgroundStyle != .calm)
+                let sharpPath = peakDistances.isEmpty ? oldPath
+                    : ridgePath(isTop: isTop, height: size.height * spec.2, waves: spec.4, phases: phases,
+                                jagged: true, peakDistance: peakDistances[index])
+                node.path = sharpEdgesShown ? sharpPath : oldPath
                 // Behind the terrain (z 1); nearer layers are drawn later.
                 node.zPosition = -0.5 + CGFloat(index) * 0.1
                 addChild(node)
                 parallaxLayers.append(ParallaxLayer(node: node, speedFactor: spec.0,
-                                                    verticalFactor: spec.1, brightness: spec.3))
+                                                    verticalFactor: spec.1, brightness: spec.3,
+                                                    sharpPath: sharpPath, oldPath: oldPath))
             }
         }
 
@@ -6155,9 +6424,14 @@ final class GameScene: SKScene {
     }
 
     /// A ridge line two screen-widths long whose second half repeats the first.
-    private func ridgePath(isTop: Bool, height: CGFloat, waves: [Int], jagged: Bool = false) -> CGPath {
+    /// With `peakDistance` (the average distance between two peaks) and `jagged`, the ridge is made of straight lines
+    /// between a few corner points; otherwise it is the old wave.
+    private func ridgePath(isTop: Bool, height: CGFloat, waves: [Int], phases: [CGFloat], jagged: Bool = false,
+                           peakDistance: CGFloat? = nil) -> CGPath {
         let width = size.width
-        let phases = waves.map { _ in CGFloat.random(in: 0..<(2 * .pi)) }
+        if jagged, let peakDistance, waves.count >= 2, phases.count >= 2 {
+            return sharpRidgePath(isTop: isTop, height: height, waves: waves, phases: phases, peakDistance: peakDistance)
+        }
         let overscan: CGFloat = 400   // extra fill so vertical parallax never shows a gap
         let edge = isTop ? size.height : 0
         let sign: CGFloat = isTop ? -1 : 1
@@ -6187,6 +6461,57 @@ final class GameScene: SKScene {
             x += 6
         }
         path.addLine(to: CGPoint(x: width * 2, y: edge - sign * overscan))
+        path.closeSubpath()
+        return path
+    }
+
+    /// The sharp ridge: peaks, valleys and some broken shoulders, joined by straight lines. The points for one width are
+    /// used again + width, plus one peak before and one after, so the path covers 0 to 2 widths and repeats without a jump.
+    private func sharpRidgePath(isTop: Bool, height: CGFloat, waves: [Int], phases: [CGFloat],
+                                peakDistance: CGFloat) -> CGPath {
+        let width = size.width
+        let overscan: CGFloat = 400   // extra fill so vertical parallax never shows a gap
+        let edge = isTop ? size.height : 0
+        let sign: CGFloat = isTop ? -1 : 1
+        let n = max(1, Int((width / peakDistance).rounded()))
+        let step = width / CGFloat(n)
+
+        func env(_ x: CGFloat) -> CGFloat {
+            let a = sin(2 * .pi * CGFloat(waves[0]) * x / width + phases[0])
+            let b = sin(2 * .pi * CGFloat(waves[1]) * x / width + phases[1])
+            return min(max((a + 0.5 * b + 1.5) / 3, 0), 1)
+        }
+
+        var base: [(CGFloat, CGFloat)] = []   // for i in 0..<n
+        var before: [(CGFloat, CGFloat)] = [] // the last peak of the width, one width to the left
+        var after: [(CGFloat, CGFloat)] = []  // the first peak of the width, two widths to the right
+        for i in 0..<n {
+            let px = (CGFloat(i) + 0.3 + .random(in: -0.15...0.15)) * step
+            let p = min(max(0.30 + 0.62 * env(px) + .random(in: -0.2...0.2), 0.18), 1)
+            let vx = (CGFloat(i) + 0.85 + .random(in: -0.08...0.08)) * step
+            let v = p * .random(in: 0.12...0.42)
+            var pts: [(CGFloat, CGFloat)] = [(px, p)]
+            if Double.random(in: 0..<1) < 0.6 {
+                let t = CGFloat.random(in: 0.35...0.60)
+                let sx = px + (vx - px) * t
+                let b = p + (v - p) * t
+                pts.append((sx - 0.05 * step, b - 0.10 * p))
+                pts.append((sx + 0.06 * step, b + 0.02 * p))
+            }
+            pts.append((vx, v))
+            if i == n - 1 { before = pts.map { ($0.0 - width, $0.1) } }
+            if i == 0 { after = pts.map { ($0.0 + 2 * width, $0.1) } }
+            base.append(contentsOf: pts)
+        }
+        let one = base
+        let all = before + one + one.map { ($0.0 + width, $0.1) } + after
+
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: all[0].0, y: edge - sign * overscan))
+        for pt in all {
+            path.addLine(to: CGPoint(x: pt.0, y: edge + sign * height * pt.1))
+        }
+        path.addLine(to: CGPoint(x: all[all.count - 1].0, y: edge - sign * overscan))
         path.closeSubpath()
         return path
     }
@@ -6854,6 +7179,47 @@ final class ShipBand: SKNode {
                                      phase: phase, scale: scaleFactor)
             piece.node.path = path
             piece.node.isHidden = path == nil
+        }
+    }
+}
+
+/// The paint of a ship with rolling red parts (see ShipPaint.swift). It keeps its nodes and only changes their
+/// paths and colors when the ship rolls.
+final class ShipPaintNode: SKNode {
+    private let paint: ShipPaint
+    private let scaleFactor: CGFloat
+    private var nodes: [SKShapeNode] = []
+    private var lastPhase: CGFloat?
+
+    init(paint: ShipPaint, scale: CGFloat) {
+        self.paint = paint
+        scaleFactor = scale
+        super.init()
+        update(phase: 0)
+    }
+
+    required init?(coder aDecoder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Rolls the paint to `phase` (radians). Does nothing if the phase barely changed.
+    func update(phase: CGFloat) {
+        if let last = lastPhase, abs(phase - last) < 0.002 { return }
+        lastPhase = phase
+        let shapes = paint.shapes(phase: phase, scale: scaleFactor)
+        while nodes.count < shapes.count {
+            let node = SKShapeNode()
+            node.strokeColor = .clear
+            node.lineWidth = 0
+            node.zPosition = CGFloat(nodes.count + 1) * 0.005   // the later layer is on top
+            addChild(node)
+            nodes.append(node)
+        }
+        for (i, node) in nodes.enumerated() {
+            guard i < shapes.count else { node.isHidden = true; continue }
+            let hex = shapes[i].color
+            node.isHidden = false
+            node.path = shapes[i].path
+            node.fillColor = UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                                     blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
         }
     }
 }

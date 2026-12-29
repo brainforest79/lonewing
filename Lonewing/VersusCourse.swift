@@ -43,27 +43,29 @@ struct LevelTuning {
     let ceilingSections: Int
     let bothSections: Int
     let shieldRegen: CGFloat?     // seconds per regained shield point; nil = never
+    let passEase: Double          // 1 = normal; lower makes the high pass shorter (see HighPass)
+    let passGap: ClosedRange<Double>   // seconds of normal tunnel after a high pass
 
     static let adrift = LevelTuning(
         startSpeed: 900, midSpeed: 1100, maxSpeed: 1500,
         fourBeatEarly: 0.7, twoBeatMid: 0.7, twoBeatLate: 0.9, pairMid: 0, pairLate: 0,
         largeRock: 0.12, minOpen: 0.45, maxSlope: 0.9,
-        groundSections: 4, ceilingSections: 3, bothSections: 2, shieldRegen: 5)
+        groundSections: 4, ceilingSections: 3, bothSections: 2, shieldRegen: 5, passEase: 1.0, passGap: 12...20)
     static let astray = LevelTuning(
         startSpeed: 1000, midSpeed: 1250, maxSpeed: 1600,
         fourBeatEarly: 0.4, twoBeatMid: 0.85, twoBeatLate: 1.0, pairMid: 0, pairLate: 0,
         largeRock: 0.15, minOpen: 0.42, maxSlope: 0.9,
-        groundSections: 3, ceilingSections: 3, bothSections: 3, shieldRegen: 8)
+        groundSections: 3, ceilingSections: 3, bothSections: 3, shieldRegen: 8, passEase: 0.95, passGap: 10...17)
     static let forsaken = LevelTuning(
         startSpeed: 1100, midSpeed: 1400, maxSpeed: 1700,
         fourBeatEarly: 0.2, twoBeatMid: 1.0, twoBeatLate: 1.0, pairMid: 0.2, pairLate: 0.3,
         largeRock: 0.15, minOpen: 0.38, maxSlope: 0.9,
-        groundSections: 3, ceilingSections: 3, bothSections: 4, shieldRegen: nil)
+        groundSections: 3, ceilingSections: 3, bothSections: 4, shieldRegen: nil, passEase: 0.90, passGap: 8...14)
     static let comet = LevelTuning(
         startSpeed: 1300, midSpeed: 1600, maxSpeed: 2000,
         fourBeatEarly: 1.0, twoBeatMid: 0.3, twoBeatLate: 0.4, pairMid: 0, pairLate: 0,
         largeRock: 0, minOpen: 0.45, maxSlope: 0.6,
-        groundSections: 4, ceilingSections: 3, bothSections: 1, shieldRegen: 5)
+        groundSections: 4, ceilingSections: 3, bothSections: 1, shieldRegen: 5, passEase: 1.0, passGap: 12...20)
 
     /// The values of a mode. Only astray, forsaken and comet differ from ADRIFT.
     static func forMode(_ mode: GameMode) -> LevelTuning {
@@ -135,6 +137,56 @@ struct SpeedProfile {
     /// 0 at the start speed, 1 at the top speed.
     func progress(at runTime: Double) -> Double {
         Swift.min(1, Swift.max(0, (speed(at: runTime) - start) / Swift.max(max - start, 1)))
+    }
+}
+
+// MARK: - High pass
+
+/// The "high pass": the floor climbs high into the screen, then drops while the roof comes far down, so the ship must
+/// fly over a high floor and then dive below a low roof. One place for the shape, used by the scene and the course maker.
+enum HighPass {
+    static let firstWait: ClosedRange<Double> = 9...14   // seconds of normal tunnel before the first pass of a run
+
+    /// All smooth edge heights of one pass (without the teeth), from the current heights `floor` and `ceil`.
+    /// The lengths are times, so a pass is not harder to read at a high speed. `random` gives 0..<1.
+    static func points(height h: Double, width: Double, speed: Double, ease: Double,
+                       floor f0: Double, ceil c0: Double, random: () -> Double) -> [(floor: Double, ceil: Double)] {
+        func r(_ a: Double, _ b: Double) -> Double { a + (b - a) * random() }
+        let hidden = -0.08 * h
+        // Half of the heights are high, the other half are very high.
+        func pick() -> Double { random() < 0.5 ? r(0.50, 0.62) : r(0.62, 0.74) }
+        let crestPart = pick(), roofPart = pick()
+        let crest = h * crestPart          // height of the floor
+        let roof = h * roofPart            // how far the roof hangs down
+        // Longer when the player sees less than 0.55 s ahead (75 percent of the width is in front of the ship).
+        // Also longer when the floor and the roof together are very high, because the ship must dive farther.
+        let stretch = ease * r(1, 1.2) * max(1, 0.55 * speed / (0.75 * width))
+            * (1 + 1.5 * max(0, crestPart + roofPart - 1.24))
+        func count(_ seconds: Double) -> Int {
+            max(2, Int((seconds * stretch * speed / CourseRules.segmentSpacing).rounded()))
+        }
+        let rise = count(0.70), top = count(0.30), fall = count(0.42)
+        let wait = count(0.16), down = count(0.45), low = count(0.30), out = count(0.40)
+        var result: [(floor: Double, ceil: Double)] = []
+        for i in 1...rise {                // the floor climbs, the roof goes away in the first half
+            let p = Double(i) / Double(rise)
+            result.append((f0 + (crest - f0) * p, max(hidden, c0 + (hidden - c0) * min(1, 2 * p))))
+        }
+        for _ in 0..<top { result.append((crest - h * r(0, 0.05), hidden)) }
+        var step = 0
+        func falling() -> Double {         // the floor drops, and stays hidden after that
+            step += 1
+            let p = min(1, Double(step) / Double(fall))
+            return max(hidden, crest + (hidden - crest) * p - (p < 1 ? h * r(0, 0.05) : 0))
+        }
+        for _ in 0..<wait { result.append((falling(), hidden)) }
+        for i in 1...down {                // the roof comes down
+            let y = hidden + (roof - hidden) * Double(i) / Double(down) - (i < down ? h * r(0, 0.05) : 0)
+            result.append((falling(), max(hidden, y)))
+        }
+        for _ in 0..<low { result.append((falling(), roof - h * r(0, 0.05))) }
+        for i in 1...out { result.append((falling(), roof + (hidden - roof) * Double(i) / Double(out))) }
+        return result
     }
 }
 
@@ -242,21 +294,23 @@ struct VersusCourse: Sendable {
 
         // Terrain
         var terrainRandom = SplitMix64(seed: seed ^ terrainStream)
-        var walker = TerrainWalker(tuning: tuning)
+        var walker = TerrainWalker(tuning: tuning, random: &terrainRandom)
         var floorH: [Double] = [], ceilH: [Double] = [], floorBase: [Double] = [], ceilBase: [Double] = []
+        var isPass: [Bool] = []
         var x = terrainStartX
         while true {
             // The progress of a point is the progress at the moment the ship is `terrainReach` before it.
-            let progress = profile.progress(at: profile.time(atDistance: x - terrainReach))
-            let point = walker.next(progress: progress, random: &terrainRandom)
-            floorH.append(point.floorH); ceilH.append(point.ceilH)
+            let pointTime = profile.time(atDistance: x - terrainReach)
+            let progress = profile.progress(at: pointTime)
+            let point = walker.next(progress: progress, speed: profile.speed(at: pointTime), random: &terrainRandom)
+            floorH.append(point.floorH); ceilH.append(point.ceilH); isPass.append(point.isPass)
             floorBase.append(point.floorBase); ceilBase.append(point.ceilBase)
             if x >= raceScroll + terrainOverrun { break }
             x += CourseRules.segmentSpacing
         }
 
         // Rocks
-        let terrain = TerrainSampler(floorH: floorH, ceilH: ceilH)
+        let terrain = TerrainSampler(floorH: floorH, ceilH: ceilH, isPass: isPass)
         var rockRandom = SplitMix64(seed: seed ^ rockStream)
         var outlineRandom = SplitMix64(seed: seed ^ outlineStream)
         var rocks: [GhostRun.Rock] = []
@@ -307,7 +361,9 @@ struct VersusCourse: Sendable {
                 screenX += 50
             }
             let low = floorTop + 30, high = ceilBottom - 30
-            if low < high {
+            // No missile in or near a high pass (the same as having no open lane).
+            let passNear = terrain.hasPass(from: scroll - 200, to: profile.distance(upTo: warning + 2.6) + 600)
+            if low < high, !passNear {
                 missiles.append(Missile(time: warning, y: missileRandom.double(in: low...high)))
                 warning += interval
             } else {
@@ -339,6 +395,9 @@ struct VersusCourse: Sendable {
         // The shield counts as part of a large rock for room and collisions.
         let radius = isLarge ? rockRadius * CourseRules.shieldScale : rockRadius
         // (A rock never appears on the visible screen: it is `spawnDistance` in front of the ship.)
+        // No rocks in a high pass.
+        let spacing = CourseRules.segmentSpacing
+        if terrain.hasPass(from: courseX - radius - spacing, to: courseX + radius + spacing) { return nil }
 
         // The highest ground and lowest ceiling under the rock, where it appears.
         var floorTop = 0.0
@@ -389,6 +448,7 @@ struct VersusCourse: Sendable {
         while s <= end {
             let px = courseX - (speed - 1) * s
             let py = y + slope * speed * s
+            if terrain.hasPass(from: px - radius, to: px + radius) { return false }
             for dx in [-radius, 0, radius] {
                 let t = terrain.at(px + dx)
                 if py - radius < t.floorY + margin || py + radius > t.ceilY - margin { return false }
@@ -444,6 +504,16 @@ struct VersusCourse: Sendable {
 private struct TerrainSampler {
     let floorH: [Double]
     let ceilH: [Double]
+    let isPass: [Bool]
+
+    /// Whether any point of a high pass lies between the course x values `from` and `to`.
+    func hasPass(from: Double, to: Double) -> Bool {
+        let spacing = CourseRules.segmentSpacing
+        let first = max(0, Int(((from - VersusCourse.terrainStartX) / spacing).rounded(.up)))
+        let last = min(isPass.count - 1, Int(((to - VersusCourse.terrainStartX) / spacing).rounded(.down)))
+        guard first <= last else { return false }
+        return isPass[first...last].contains(true)
+    }
 
     /// The y of the ground surface and of the ceiling surface at a course x (held at both ends).
     func at(_ x: Double) -> (floorY: Double, ceilY: Double) {
@@ -467,6 +537,8 @@ private struct TerrainWalker {
         /// The edge heights without the sharp teeth, so the teeth do not pile up along the terrain.
         var floorBase: Double
         var ceilBase: Double
+        /// True for the points of a high pass.
+        var isPass = false
     }
 
     let tuning: LevelTuning
@@ -478,36 +550,59 @@ private struct TerrainWalker {
     private var floorBand: ClosedRange<Double>
     private var ceilBand: ClosedRange<Double>
     private var toothPhase = false
+    private var passPoints: [(floor: Double, ceil: Double)] = []   // the points of the current pass not used yet
+    private var passWait: Double                                    // seconds of normal tunnel before the next pass
 
-    init(tuning: LevelTuning) {
+    init(tuning: LevelTuning, random: inout SplitMix64) {
         self.tuning = tuning
+        passWait = random.double(in: HighPass.firstWait)
         let h = VersusCourse.areaHeight
         floorBand = (h * 0.05)...(h * 0.12)
         ceilBand = (-h * 0.08)...(-h * 0.08)
         last = Point(floorH: h * 0.08, ceilH: -h * 0.08, floorBase: h * 0.08, ceilBase: -h * 0.08)
     }
 
-    mutating func next(progress: Double, random: inout SplitMix64) -> Point {
+    mutating func next(progress: Double, speed: Double, random: inout SplitMix64) -> Point {
         let h = height
         // The open space between ground and ceiling never gets smaller than this.
         let minOpen = max(CourseRules.shipRadius * 9, h * Double(tuning.minOpen))
 
-        if sectionLeft <= 0 { startSection(progress: progress, random: &random) }
-        sectionLeft -= 1
+        if passPoints.isEmpty { passWait -= CourseRules.segmentSpacing / speed }
+        if passPoints.isEmpty, sectionLeft <= 0, passWait <= 0 {
+            passPoints = HighPass.points(height: h, width: VersusCourse.areaWidth, speed: speed,
+                                         ease: tuning.passEase, floor: last.floorBase, ceil: last.ceilBase,
+                                         random: { random.nextDouble() })
+        } else if passPoints.isEmpty, sectionLeft <= 0 {
+            startSection(progress: progress, random: &random)
+        }
 
-        let f = stepEdge(last.floorBase, slope: &floorSlope, run: &floorRun,
+        let f: Double
+        var c: Double
+        let inPass = !passPoints.isEmpty
+        if inPass {
+            let p = passPoints.removeFirst()
+            f = p.floor; c = p.ceil
+        } else {
+            sectionLeft -= 1
+            f = stepEdge(last.floorBase, slope: &floorSlope, run: &floorRun,
                          lower: floorBand.lowerBound, upper: floorBand.upperBound, random: &random)
-        var c = stepEdge(last.ceilBase, slope: &ceilSlope, run: &ceilRun,
+            c = stepEdge(last.ceilBase, slope: &ceilSlope, run: &ceilRun,
                          lower: ceilBand.lowerBound, upper: ceilBand.upperBound, random: &random)
-        c = min(c, max(0, h - minOpen - f))
+            c = min(c, max(0, h - minOpen - f))
+        }
         // Sharp teeth: every second point of a visible wall is pushed out a little (floor and ceiling
         // on opposite points). The walk above continues from the smooth value.
         toothPhase.toggle()
         let tooth = h * CourseRules.toothHeight
         let floorTooth = (toothPhase && f > 1) ? tooth * random.double(in: 0.4...1) : 0
         let ceilTooth = (!toothPhase && c > 1) ? tooth * random.double(in: 0.4...1) : 0
-        let point = Point(floorH: f + floorTooth, ceilH: c + ceilTooth, floorBase: f, ceilBase: c)
+        let point = Point(floorH: f + floorTooth, ceilH: c + ceilTooth, floorBase: f, ceilBase: c, isPass: inPass)
         last = point
+        if inPass, passPoints.isEmpty {
+            // The pass is over: a new section starts, and the next pass comes after the gap.
+            sectionLeft = 0; floorRun = 0; ceilRun = 0
+            passWait = random.double(in: tuning.passGap)
+        }
         return point
     }
 
