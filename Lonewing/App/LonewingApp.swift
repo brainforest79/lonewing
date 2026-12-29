@@ -5,7 +5,7 @@ import SpriteKit
 struct LonewingApp: App {
     init() {
         // Before the landing screen reads the levels: keep the levels that are open open.
-        GameMode.migrateUnlocks()
+        SavedResults.migrateUnlocks()
         // The logbook is filled one time from the saved results, then the medals that they deserve.
         Logbook.shared.fillFromSavedResultsIfNeeded()
         // The medals that the saved results already deserve (no message).
@@ -76,10 +76,6 @@ struct GameContainerView: View {
                     showLanding = false
                     scene.onScoresClosed = { showLanding = true }
                     scene.openScores()
-                }, onAbout: {
-                    showLanding = false
-                    scene.onAboutClosed = { showLanding = true }
-                    scene.openAbout()
                 }, onBack: {
                     // Back to the first screen, where PLAY and VERSUS are.
                     withAnimation(.easeOut(duration: 0.25)) {

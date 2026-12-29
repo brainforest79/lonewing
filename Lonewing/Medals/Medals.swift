@@ -314,14 +314,12 @@ final class MedalStore {
     /// At the start of the app: the medals that the saved results already deserve (no message).
     /// The flight medals cannot come from saved results.
     func awardFromSavedResults() {
-        let defaults = UserDefaults.standard
         var deserved: Set<Medal> = []
 
         // Places and levels: the best of any of the five levels.
         var bestLightYears = 0.0
         for level in GameMode.levels {
-            guard let key = level.bestKey else { continue }
-            let meters = defaults.integer(forKey: key)
+            let meters = SavedResults.best(level)
             bestLightYears = max(bestLightYears, lightYears(Double(meters), level))
             if meters >= Int(GameScene.levelLength), let medal = Medal.level(level) { deserved.insert(medal) }
         }
@@ -331,8 +329,8 @@ final class MedalStore {
 
         // Modes
         func reached(_ mode: GameMode, _ limit: Double) -> Bool {
-            guard let key = mode.bestKey else { return false }
-            let meters = defaults.integer(forKey: key)
+            guard SavedResults.hasDistanceResult(mode) else { return false }
+            let meters = SavedResults.best(mode)
             return meters > 0 && lightYears(Double(meters), mode) + 1e-6 >= limit
         }
         if reached(.blackout, MedalRules.blackoutLightYears) { deserved.insert(.blackout) }
@@ -342,7 +340,7 @@ final class MedalStore {
             || reached(.oneLife, MedalRules.oldFriendLightYears) {
             deserved.insert(.oldFriend)
         }
-        let sprintTime = defaults.integer(forKey: "sprintBestTime")   // 0 = no time
+        let sprintTime = SavedResults.sprintBestTime   // 0 = no time
         if sprintTime > 0 && sprintTime < MedalRules.sprintHundredths { deserved.insert(.sprint) }
 
         // The logbook (filled from the saved results at the first start, see `Logbook`)
@@ -408,15 +406,15 @@ final class Logbook {
         var total = 0.0
         var flown: Set<GameMode> = []
         for mode in GameMode.allCases {
-            if let key = mode.bestKey {
-                let best = defaults.integer(forKey: key)
+            if SavedResults.hasDistanceResult(mode) {
+                let best = SavedResults.best(mode)
                 total += lightYears(Double(best), mode)   // each mode with its own scale
                 if best > 0 { flown.insert(mode) }
             }
-            if let key = mode.lastCrashKey, defaults.integer(forKey: key) > 0 { flown.insert(mode) }
+            if SavedResults.lastCrash(mode) > 0 { flown.insert(mode) }
         }
-        let splits = defaults.array(forKey: "sprintBestSplits") as? [Int] ?? []
-        if defaults.integer(forKey: "sprintBestTime") > 0 || splits.contains(where: { $0 > 0 }) {
+        let splits = SavedResults.sprintBestSplits
+        if SavedResults.sprintBestTime > 0 || splits.contains(where: { $0 > 0 }) {
             flown.insert(.sprint)
         }
         runs = 0

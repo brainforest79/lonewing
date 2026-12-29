@@ -12,4 +12,6 @@ A tribute to "Alone..." by Laser Dog.
 Drag up and down anywhere on the screen. Tap to start and to restart.
 
 ## Tuning
-Change the values at the top of GameScene.swift (speed, sensitivity, gap).
+Change the tuning values in two files:
+- `Lonewing/Game/GameScene.swift`: the values under "Tuning" and under the group titles (Sprint, ghost race, music clock).
+- `Lonewing/Game/VersusCourse.swift`: `LevelTuning` (speeds and rocks of each level) and `CourseRules` (the rules shared by the game and the Versus course).

@@ -48,7 +48,7 @@ struct MedalsView: View {
             MedalStore.shared.markAllSeen()   // the tags stay for this visit only
             var loaded: [GameMode: Int] = [:]
             for level in GameMode.levels {
-                if let key = level.bestKey { loaded[level] = UserDefaults.standard.integer(forKey: key) }
+                loaded[level] = SavedResults.best(level)
             }
             bests = loaded
             let log = Logbook.shared
@@ -84,7 +84,7 @@ struct MedalsView: View {
     }
 
     private var closeButton: some View {
-        Button(action: onClose) {
+        Button(action: { Haptics.tap(); onClose() }) {
             Image(systemName: "xmark")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.55))
