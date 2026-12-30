@@ -5,14 +5,18 @@ import SwiftUI
 struct LandingView: View {
     /// Starts the game in the mode picked on the route or by swiping.
     let onPlay: (GameMode) -> Void
-    /// Opens the game's settings screen (drawn by the scene).
-    let onSettings: () -> Void
+    /// Opens the select ship screen (drawn by the scene) from the settings screen.
+    let onShips: () -> Void
+    /// The particle setting changed, or settings closed: the scene applies its trail setting.
+    let onApplyTrail: () -> Void
     /// Opens the high scores screen (drawn by the scene).
     let onScores: () -> Void
     /// Goes back to the first screen (title, PLAY and VERSUS).
     let onBack: () -> Void
     /// DEBUG menu: starts a seeded (Versus) run in a level with a seed.
     var onSeededRun: ((GameMode, UInt64) -> Void)? = nil
+    /// Open the settings screen at once (back from the select ship screen).
+    var showSettingsAtStart = false
 
     @State private var pulse = false
     /// The picked mode; remembered so the lobby shows it again after a run.
@@ -25,6 +29,7 @@ struct LandingView: View {
     @State private var showJourney = false
     @State private var showMedals = false
     @State private var showAbout = false
+    @State private var showSettings = false
     /// The angle of the two-finger turn (degrees); nil when no such gesture is active. Also nil when the system
     /// cancels the gesture, so the ship can never stay at an angle.
     @GestureState private var twoFingerAngle: Double? = nil
@@ -116,7 +121,7 @@ struct LandingView: View {
                         cornerButton(label: "High scores", action: onScores) { ScoresIcon() }
                         cornerButton(label: "Medals", highlight: !MedalStore.shared.unseen.isEmpty, action: { showMedals = true }) { MedalsIcon() }
                         Spacer()
-                        cornerButton(label: "Settings", action: onSettings) { SettingsIcon() }
+                        cornerButton(label: "Settings", action: { showSettings = true }) { SettingsIcon() }
                         cornerButton(label: "About", action: { showAbout = true }) { AboutIcon() }
                     }
                     Spacer()
@@ -136,6 +141,13 @@ struct LandingView: View {
 
                 if showAbout {
                     AboutView(onClose: { showAbout = false })
+                        .transition(.opacity)
+                }
+
+                if showSettings {
+                    SettingsView(onClose: { onApplyTrail(); showSettings = false },
+                                 onShips: { showSettings = false; onShips() },
+                                 onParticlesChanged: onApplyTrail)
                         .transition(.opacity)
                 }
 
@@ -210,6 +222,7 @@ struct LandingView: View {
         .onDisappear { messageTask?.cancel() }
         .onAppear {
             results = LandingView.loadResults()
+            if showSettingsAtStart { showSettings = true }
             withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { pulse = true }
         }
     }
@@ -239,7 +252,7 @@ struct LandingView: View {
     /// A two-finger gesture is active, or ended less than 0.4 s ago: swipes, taps and buttons are ignored,
     /// because the fingers move a long way and one of them can lie on a button.
     /// One of the full screens (journey, medals, about ...) is open on top of the landing screen.
-    private var isPanelOpen: Bool { showJourney || showMedals || showAbout }
+    private var isPanelOpen: Bool { showJourney || showMedals || showAbout || showSettings }
     private var isTwoFingerBusy: Bool { twoFingerAngle != nil || twoFingerClock.isRecent }
 
     /// The ship came out of a black hole. The fifth pass in a row makes the ship on the route gold and gives
@@ -453,10 +466,10 @@ final class IdleClock {
 }
 
 #Preview {
-    LandingView(onPlay: { _ in }, onSettings: {}, onScores: {}, onBack: {})
+    LandingView(onPlay: { _ in }, onShips: {}, onApplyTrail: {}, onScores: {}, onBack: {})
 }
 
 /// The smallest supported screen (landscape): everything must fit and stay clear of the corner icons.
 #Preview("568 x 320", traits: .fixedLayout(width: 568, height: 320)) {
-    LandingView(onPlay: { _ in }, onSettings: {}, onScores: {}, onBack: {})
+    LandingView(onPlay: { _ in }, onShips: {}, onApplyTrail: {}, onScores: {}, onBack: {})
 }

@@ -31,6 +31,8 @@ final class MusicPlayer: NSObject {
     private let thrusterPitch = AVAudioUnitVarispeed()
     private var thrusterBuffer: AVAudioPCMBuffer?
     private var thrustersWanted = false
+    /// True while the game's pause screen is up: coming back to the app must not start the music or the thrusters.
+    private var heldPaused = false
     private var thrusterRate: Float = 1
     private var thrusterLevel: Float = 1
 
@@ -200,12 +202,27 @@ final class MusicPlayer: NSObject {
     }
 
     /// Pauses the music and the thrusters (the game's pause screen).
-    func pauseAll() { pause() }
+    func pauseAll() {
+        heldPaused = true
+        pause()
+    }
 
     /// Continues the music and the thrusters after the pause screen.
-    func resumeAll() { resume() }
+    func resumeAll() {
+        heldPaused = false
+        resume()
+    }
+
+    /// The pause screen ended without RESUME (the game was reset): only the music continues. The caller
+    /// decides what happens to the thrusters.
+    func releasePause() {
+        heldPaused = false
+        guard Setting.music.isOn, let player = players[current], !player.isPlaying else { return }
+        player.play()
+    }
 
     @objc private func resume() {
+        guard !heldPaused else { return }   // the pause screen is up: it continues after RESUME
         if thrustersWanted { startThrusters() }
         guard Setting.music.isOn, let player = players[current], !player.isPlaying else { return }
         player.play()

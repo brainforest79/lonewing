@@ -29,6 +29,8 @@ struct GameContainerView: View {
     /// The first screen (title + PLAY); PLAY opens the lobby.
     @State private var showSplash = true
     @State private var showLanding = false
+    /// The landing screen comes back from the select ship screen with the settings screen open.
+    @State private var reopenSettings = false
     /// Versus: the state lives here, not in the scene. Nothing runs on the network until the page opens.
     @State private var versus = VersusSession()
     @State private var showVersus = false
@@ -65,27 +67,38 @@ struct GameContainerView: View {
 
             if showLanding {
                 LandingView(onPlay: { mode in
+                    reopenSettings = false
                     scene.leaveLanding(mode: mode)
                     withAnimation(.easeOut(duration: 0.25)) { showLanding = false }
-                }, onSettings: {
-                    // Hide the landing screen so touches reach the scene's settings screen.
+                }, onShips: {
+                    // Hide the landing screen so touches reach the scene's select ship screen. Closing it
+                    // brings the landing screen back with the settings screen open.
+                    reopenSettings = false
                     showLanding = false
-                    scene.onSettingsClosed = { showLanding = true }
-                    scene.openSettings()
+                    scene.onShipsClosed = {
+                        reopenSettings = true
+                        showLanding = true
+                    }
+                    scene.openShips()
+                }, onApplyTrail: {
+                    scene.applyTrailSetting()
                 }, onScores: {
+                    reopenSettings = false
                     showLanding = false
                     scene.onScoresClosed = { showLanding = true }
                     scene.openScores()
                 }, onBack: {
+                    reopenSettings = false
                     // Back to the first screen, where PLAY and VERSUS are.
                     withAnimation(.easeOut(duration: 0.25)) {
                         showLanding = false
                         showSplash = true
                     }
                 }, onSeededRun: { mode, seed in
+                    reopenSettings = false
                     scene.leaveLanding(mode: mode, seed: seed)
                     withAnimation(.easeOut(duration: 0.25)) { showLanding = false }
-                })
+                }, showSettingsAtStart: reopenSettings)
                 .transition(.opacity)
             }
         }

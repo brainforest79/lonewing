@@ -217,17 +217,8 @@ final class GameScene: SKScene {
     lazy var glowTexture: SKTexture = GameScene.makeGlowTexture()
     lazy var squareTexture: SKTexture = GameScene.makeSquareTexture()
 
-    // Settings screen (drawn on the camera, above everything else)
-    private let settingsPanel = SKNode()
-    private let settingsBackground = SKSpriteNode(color: .black, size: .zero)
-    private let settingsTitle = SKLabelNode()
-    private let closeBox = SKShapeNode()
-    private let shipsIcon = SKShapeNode()
-    let shipsIconShip = SKShapeNode()
-    /// Set by the landing screen so it can come back when settings closes.
-    var onSettingsClosed: (() -> Void)?
-    private var toggleCells: [(setting: Setting, node: SKNode, fill: SKShapeNode)] = []
-    private var isSettingsOpen = false
+    /// Set by the app so it can come back when the select ship screen closes (it is opened from the settings screen).
+    var onShipsClosed: (() -> Void)?
 
     // High scores screen (opened from the landing screen)
     /// Set by the landing screen so it can come back when the high scores screen closes.
@@ -731,6 +722,7 @@ final class GameScene: SKScene {
         anchorPoint = .zero
         view?.isMultipleTouchEnabled = false
         loadSavedResults()
+        observeAppActivity()
 
         addChild(cam)
         camera = cam
@@ -751,7 +743,6 @@ final class GameScene: SKScene {
 
         buildShieldHUD()
         buildPauseUI()
-        buildSettingsPanel()
         buildShipsPanel()
         buildScoresPanel()
         buildGameOverPanel()
@@ -789,6 +780,23 @@ final class GameScene: SKScene {
             }
         }
         #endif
+    }
+
+    /// A run pauses when the app becomes inactive. When it is active again, the game stays paused until a tap.
+    private func observeAppActivity() {
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pauseForInactiveApp() }
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isGamePaused else { return }
+                self.isPaused = true   // SpriteKit may have set it back to false
+            }
+        }
     }
 
     /// Ground and ceiling: a dark filled shape with a thick edge line.
@@ -1382,10 +1390,8 @@ final class GameScene: SKScene {
         ]), withKey: "shake")
     }
 
-    private func openShips() {
-        // Reached from the settings screen: swap settings out for the ship screen.
-        isSettingsOpen = false
-        settingsPanel.isHidden = true
+    func openShips() {
+        // Reached from the settings screen (SwiftUI), which is closed by then.
         isShipsOpen = true
         layoutShipsPanel()
         refreshShipCells()
@@ -1395,7 +1401,7 @@ final class GameScene: SKScene {
     private func closeShips() {
         isShipsOpen = false
         shipsPanel.isHidden = true
-        openSettings()
+        onShipsClosed?()
     }
 
     private func handleShipsTap(at point: CGPoint) {
@@ -1643,7 +1649,7 @@ final class GameScene: SKScene {
         onScoresClosed?()
     }
 
-    // MARK: - Settings screen
+    // MARK: - Spaced text
 
     func spaced(_ text: String, size: CGFloat, weight: UIFont.Weight,
                         color: UIColor = .white) -> NSAttributedString {
@@ -1656,113 +1662,6 @@ final class GameScene: SKScene {
             .kern: size * 0.35,
             .paragraphStyle: style
         ])
-    }
-
-    private func buildSettingsPanel() {
-        settingsPanel.zPosition = 200
-        settingsPanel.isHidden = true
-        cam.addChild(settingsPanel)
-
-        settingsPanel.addChild(settingsBackground)
-        settingsTitle.verticalAlignmentMode = .center
-        settingsPanel.addChild(settingsTitle)
-
-        // Close button: a square with an X.
-        styleCloseBox(closeBox)
-        settingsPanel.addChild(closeBox)
-
-        // Ships button (top right): a square showing a small ship.
-        shipsIcon.strokeColor = UIColor(white: 1, alpha: 0.35)   // the same dimmed square as the close button
-        shipsIcon.fillColor = .clear
-        shipsIcon.lineWidth = 1.5
-        shipsIconShip.alpha = 0.55
-        // The picture inside shows the ship that is in use (see `applyShip`).
-        shipsIconShip.fillColor = .white
-        shipsIconShip.strokeColor = .clear
-        shipsIcon.addChild(shipsIconShip)
-        settingsPanel.addChild(shipsIcon)
-
-        for setting in Setting.allCases {
-            let node = SKNode()
-            let outer = SKShapeNode(rectOf: CGSize(width: 30, height: 30))
-            outer.strokeColor = .white
-            outer.fillColor = .clear
-            outer.lineWidth = 2
-            let fill = SKShapeNode(rectOf: CGSize(width: 18, height: 18))
-            fill.fillColor = .white
-            fill.strokeColor = .clear
-            let label = SKLabelNode()
-            label.numberOfLines = 0
-            label.attributedText = spaced(setting.title, size: 11, weight: .regular)
-            label.verticalAlignmentMode = .top
-            label.position = CGPoint(x: 0, y: -28)
-            node.addChild(outer)
-            node.addChild(fill)
-            node.addChild(label)
-            settingsPanel.addChild(node)
-            toggleCells.append((setting, node, fill))
-        }
-    }
-
-    private func layoutSettingsPanel() {
-        settingsBackground.size = CGSize(width: size.width + 80, height: size.height + 80)
-        settingsTitle.attributedText = spaced("SETTINGS", size: min(size.height * 0.14, 56), weight: .light)
-        settingsTitle.position = CGPoint(x: 0, y: size.height * 0.15)
-
-        placeCloseBox(closeBox)
-        shipsIcon.path = CGPath(rect: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
-        shipsIcon.position = CGPoint(x: size.width / 2 - safeInset(.right) - 42, y: size.height / 2 - 34)   // level with the close button
-
-        let cellWidth = min(size.width * 0.17, 150)
-        let count = CGFloat(toggleCells.count)
-        for (i, cell) in toggleCells.enumerated() {
-            let x = (CGFloat(i) - (count - 1) / 2) * cellWidth
-            cell.node.position = CGPoint(x: x, y: -size.height * 0.2)
-        }
-    }
-
-    private func refreshToggles() {
-        for cell in toggleCells { cell.fill.isHidden = !cell.setting.isOn }
-    }
-
-    /// Called from the landing screen's settings icon.
-    func openSettings() {
-        isSettingsOpen = true
-        layoutSettingsPanel()
-        refreshToggles()
-        settingsPanel.isHidden = false
-    }
-
-    private func closeSettings() {
-        isSettingsOpen = false
-        settingsPanel.isHidden = true
-        applyTrailSetting()
-        onSettingsClosed?()
-    }
-
-    private func handleSettingsTap(at point: CGPoint) {
-        if closeBox.frame.insetBy(dx: -16, dy: -16).contains(point) {
-            Haptics.tap()
-            closeSettings()
-            return
-        }
-        if shipsIcon.frame.insetBy(dx: -16, dy: -16).contains(point) {
-            Haptics.tap()
-            openShips()
-            return
-        }
-        for cell in toggleCells {
-            let area = CGRect(x: cell.node.position.x - 60, y: cell.node.position.y - 70,
-                              width: 120, height: 100)
-            if area.contains(point) {
-                cell.setting.isOn.toggle()
-                refreshToggles()
-                if cell.setting == .music { MusicPlayer.shared.settingsChanged() }
-                if cell.setting == .soundEffects { MusicPlayer.shared.soundEffectsChanged() }
-                if cell.setting == .particles { applyTrailSetting() }
-                return
-            }
-        }
     }
 
     /// Size over a flat particle's life: small, then bigger, then small again.
@@ -1838,7 +1737,6 @@ final class GameScene: SKScene {
         #if DEBUG
         versusInfoLabel.position = CGPoint(x: -size.width / 2 + max(12, safeInset(.left) + 8), y: -size.height / 2 + 8)
         #endif
-        layoutSettingsPanel()
         layoutShipsPanel()
         layoutScoresPanel()
         layoutGameOverPanel()
@@ -1854,6 +1752,7 @@ final class GameScene: SKScene {
     // MARK: - Game flow
 
     func resetGame() {
+        endPauseForReset()
         state = .ready
         removeAction(forKey: "showResult")   // a pending result screen must not show after a reset
         updateEclipseVisibility()
@@ -2134,10 +2033,6 @@ final class GameScene: SKScene {
             pauseGame()
             return
         }
-        if isSettingsOpen {
-            handleSettingsTap(at: touch.location(in: cam))
-            return
-        }
         if isShipsOpen {
             handleShipsTap(at: touch.location(in: cam))
             return
@@ -2210,7 +2105,12 @@ final class GameScene: SKScene {
 
     override func update(_ currentTime: TimeInterval) {
         guard isSetUp, size.width > 1 else { return }
-        if isGamePaused { return }   // frozen: nothing moves, and the clock does not run
+        if isGamePaused {
+            // Frozen: nothing moves, and the clock does not run. SpriteKit can set isPaused back to false when the
+            // app becomes active again, so it is set again here (the actions must stay stopped).
+            if !isPaused { isPaused = true }
+            return
+        }
         let dt = CGFloat(lastTime == 0 ? 0 : min(currentTime - lastTime, 1.0 / 30.0))
         lastTime = currentTime
         pauseButton.isHidden = state != .playing || isNetworkRace   // no pause in a network race
@@ -2296,7 +2196,7 @@ final class GameScene: SKScene {
         updateGoldenRecord(scrolled: scrolled, dt: dt)
         updateObstacles(scrolled: scrolled, dt: dt)
         updateMissiles(dt: dt)
-        updateColors()
+        updateColors(dt: dt)
         updateCamera(dt: dt)
         rebuildWalls()
 
@@ -2552,7 +2452,7 @@ final class GameScene: SKScene {
         shield.strokeColor = UIColor(white: 1 - 0.8 * cover, alpha: 0.55)
     }
 
-    private func updateColors() {
+    private func updateColors(dt: CGFloat) {
         // Hue moves from cyan to magenta/red as the speed increases.
         // The calm and night backgrounds keep one steady hue.
         let hue: CGFloat
@@ -2570,7 +2470,7 @@ final class GameScene: SKScene {
             var current = shownHue ?? target
             var diff = target - current
             diff -= diff.rounded()   // the short way around the color wheel
-            current = (current + diff * 0.04 + 1).truncatingRemainder(dividingBy: 1)
+            current = (current + diff * (1 - pow(1 - 0.04, dt * 120)) + 1).truncatingRemainder(dividingBy: 1)
             shownHue = current
             hue = current
         case .calm: hue = 0.55

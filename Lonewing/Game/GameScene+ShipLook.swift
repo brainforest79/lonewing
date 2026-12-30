@@ -32,14 +32,6 @@ extension GameScene {
             shipBody.isHidden = false
         }
 
-        // The ships button in settings shows the selected ship, scaled to fit and centered.
-        let outline = selected.path(scale: 1)
-        let bounds = outline.boundingBoxOfPath
-        let fit = 28 / max(bounds.width, bounds.height, 1)
-        var transform = CGAffineTransform(scaleX: fit, y: fit)
-            .translatedBy(x: -bounds.midX, y: -bounds.midY)
-        shipsIconShip.path = outline.copy(using: &transform)
-
         // The shield follows the shape of the selected ship.
         let shieldMargin: CGFloat = 4
         let shieldPath = selected.shieldPath(margin: shieldMargin)

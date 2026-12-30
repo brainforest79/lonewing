@@ -255,7 +255,7 @@ extension GameScene: VersusRaceDisplay {
             // Tilt from the change of y, as the ghost ship does (the slope of the path).
             if let last = opponent.lastY, dt > 0 {
                 let angle = atan2((y - last) / dt, max(speedValue, 1)) * 0.8
-                opponent.shape.zRotation += (angle - opponent.shape.zRotation) * 0.3
+                opponent.shape.zRotation += (angle - opponent.shape.zRotation) * (1 - pow(0.7, dt * 120))
             }
             opponent.lastY = y
         }

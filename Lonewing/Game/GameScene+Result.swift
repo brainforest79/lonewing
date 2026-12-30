@@ -314,6 +314,25 @@ extension GameScene {
         MusicPlayer.shared.pauseAll()    // music and thrusters
     }
 
+    /// The app is about to become inactive (a call, Control Center, the app switcher, the lock): pause a run.
+    /// Nothing happens on the landing screen, after a crash or a finish, or in a network race.
+    func pauseForInactiveApp() {
+        guard !isNetworkRace else { return }
+        pauseGame()   // only acts while playing
+    }
+
+    /// Ends the pause screen because the game is reset (for example after a change of the screen size).
+    func endPauseForReset() {
+        let wasPaused = isGamePaused
+        isGamePaused = false
+        pausePanel.isHidden = true
+        isPaused = false
+        if wasPaused {
+            lastTime = 0
+            MusicPlayer.shared.releasePause()
+        }
+    }
+
     func resumeGame() {
         guard isGamePaused else { return }
         isGamePaused = false
