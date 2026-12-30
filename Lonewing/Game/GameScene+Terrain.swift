@@ -55,12 +55,23 @@ extension GameScene {
     /// counts only while playing, and there is no high pass in BLACKOUT or SPRINT or while a missile is there.
     private func nextSegment(after last: Segment) -> Segment {
         terrainWalker.tuning = tuning   // the mode can change after resetTunnel
+        let x = last.x + segmentSpacing
+        let share = debrisWallShare(atX: x)   // below 1 while the walls go away for the space debris
         let point = terrainWalker.next(progress: Double(progress), speed: Double(speed(at: runTime)),
                                        countsWait: state == .playing,
-                                       allowsHighPass: state == .playing && !isBlackout && mode != .sprint && missiles.isEmpty,
+                                       allowsHighPass: state == .playing && !isBlackout && mode != .sprint && missiles.isEmpty
+                                           && share >= 1,
                                        random: &terrainRandom)
-        return Segment(x: last.x + segmentSpacing, floorH: CGFloat(point.floorH), ceilH: CGFloat(point.ceilH),
-                       floorBase: CGFloat(point.floorBase), ceilBase: CGFloat(point.ceilBase), isPass: point.isPass)
+        var segment = Segment(x: x, floorH: CGFloat(point.floorH), ceilH: CGFloat(point.ceilH),
+                              floorBase: CGFloat(point.floorBase), ceilBase: CGFloat(point.ceilBase), isPass: point.isPass)
+        if share < 1 {
+            // The walls get lower until they are outside the screen; `isPass` keeps the rocks and missiles away there.
+            let hidden = -size.height * 0.08
+            segment.floorH = hidden + (segment.floorH - hidden) * share
+            segment.ceilH = hidden + (segment.ceilH - hidden) * share
+            segment.isPass = true
+        }
+        return segment
     }
 
     func scrollTunnel(by amount: CGFloat) {
@@ -193,5 +204,9 @@ extension GameScene {
 
         topWall.path = top
         bottomWall.path = bottom
+        // The plain walls show only where a painted piece is not ready yet.
+        let isCovered = painted.updateWalls(segments, sharp: sharpEdgesShown, spacing: segmentSpacing)
+        topWall.isHidden = isCovered
+        bottomWall.isHidden = isCovered
     }
 }

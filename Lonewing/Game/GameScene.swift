@@ -182,6 +182,8 @@ final class GameScene: SKScene {
         /// The two looks of the ridge (same phases); a tap on SHARP EDGES only swaps node.path.
         var sharpPath: CGPath? = nil
         var oldPath: CGPath? = nil
+        /// How far it moves to leave the screen while the space debris passes (up for a top ridge, down for the others).
+        var away: CGFloat = 0
     }
     var parallaxLayers: [ParallaxLayer] = []
 
@@ -194,6 +196,9 @@ final class GameScene: SKScene {
     }
     var drifters: [Drifter] = []
     var squaresShown = BackgroundStyle.showsSquares
+    /// The painted walls, rocks and background (debug menu: PAINTED).
+    let painted = PaintedLook()
+    var paintedShown = BackgroundStyle.isPainted
 
     private var wallHue: CGFloat = 0               // the hue of the wall fill (set in updateColors)
     var shipCover: CGFloat = -1            // the cover last applied to the ship's edge (-1: not applied yet)
@@ -201,8 +206,11 @@ final class GameScene: SKScene {
     /// The background elements (see `BackgroundItem`). The order is the order of the updates (the mothership comes
     /// before the sun) and of the tints (Antares comes before the Ring Nebula).
     let backgroundItems: [BackgroundItem] = [
-        MothershipItem(), MoonItem(), AntaresItem(), RingNebulaItem(), SunItem(), SolarEclipseItem()
+        MothershipItem(), MoonItem(), AntaresItem(), RingNebulaItem(), SunItem(), SolarEclipseItem(),
+        SpaceDebrisItem()
     ]
+    /// The scene SPACE DEBRIS of this run (see `DebrisPassage`); nil when it does not come.
+    var debrisPassage: DebrisPassage?
     private lazy var backgroundScrollUpTo: (CGFloat) -> CGFloat = { [unowned self] time in self.distanceScrolled(upTo: time) }
     let scoreLabel = SKLabelNode(fontNamed: "Menlo-Bold")
     let bestLabel = SKLabelNode(fontNamed: "Menlo")
@@ -267,6 +275,8 @@ final class GameScene: SKScene {
         var ceilShift: CGFloat = .random(in: -1...1)
         var floorLook: EdgeLook? = nil
         var ceilLook: EdgeLook? = nil
+        /// Only for the painted walls: finds this point again, and is the seed of its brush strokes.
+        let paintID = UInt64.random(in: 0...UInt64.max)
     }
     /// The drawn version of one edge point: height and x offset, whether it is a tip, and the extra notch
     /// (x offset from this point, height) between this tip and the next one, if both are tips.
@@ -1682,6 +1692,7 @@ final class GameScene: SKScene {
         if state == .ready {
             if TrailConfig.current != trailConfig { applyTrailStyle() }
             if BackgroundStyle.current != backgroundStyle { buildLandscape() }
+            paintedShown = BackgroundStyle.isPainted   // updateParallax turns it on or off
             // Only swaps the ridge paths; the landscape is not rebuilt, so nothing jumps. The walls read the property.
             if BackgroundStyle.hasSharpEdges != sharpEdgesShown {
                 sharpEdgesShown = BackgroundStyle.hasSharpEdges
@@ -1768,6 +1779,7 @@ final class GameScene: SKScene {
         resetSprintState()
         distance = 0
         runTime = 0
+        debrisPassage = nil
         let backgroundWorld = makeBackgroundWorld()
         for item in backgroundItems { item.reset(backgroundWorld) }   // the ship starts inside the mothership
         shake = 0
@@ -1862,6 +1874,8 @@ final class GameScene: SKScene {
         recNextMeter = 0
         recPrevDistance = distance
         recPrevY = ship.position.y
+        debrisPassage = planDebrisPassage()
+        if debrisPassage != nil { MusicPlayer.shared.prepareDebrisRumble() }
         let backgroundWorld = makeBackgroundWorld()
         for item in backgroundItems { item.start(backgroundWorld) }   // aligns the mothership; the shapes on Antares start again
     }
@@ -2120,6 +2134,7 @@ final class GameScene: SKScene {
             clockCorrection = abs(difference) < 0.1 ? 0 : difference
         }
         updateShieldLiquid(dt: dt)
+        updateDebrisSound()
 
         updateMusicClock(dt: dt)
         // `step` is dt, except during the lead-in of a ghost race, where it is nudged a little so that
@@ -2430,7 +2445,7 @@ final class GameScene: SKScene {
         BackgroundWorld(size: size, style: backgroundStyle, mode: mode, isReady: state == .ready, dt: dt, scrolled: scrolled,
                         distance: distance, runTime: runTime, shipPosition: ship.position,
                         middleTextStrength: middleTextStrength(), skyColor: backgroundColor, mothershipExitX: nil,
-                        scrollUpTo: backgroundScrollUpTo)
+                        scrollUpTo: backgroundScrollUpTo, debrisTime: debrisPassage.map { runTime - $0.start })
     }
 
     /// How strongly the white milestone or medal text in the middle shows: 0...1 (0 when both are hidden).
@@ -2524,10 +2539,13 @@ final class GameScene: SKScene {
         let rockFill = isEclipse ? eclipseRock : UIColor(hue: hue, saturation: 0.2, brightness: 0.07, alpha: 1)
         for obstacle in obstacles {
             obstacle.node.fillColor = rockFill
-            obstacle.node.strokeColor = isEclipse ? eclipseRock : edge
+            obstacle.node.strokeColor = isEclipse ? eclipseRock : (painted.isActive ? rockFill : edge)
         }
         shipGlowColor = neon
         if trailConfig.style == .glow { trail.particleColor = neon }
+        painted.updateColors(hue: hue, flash: edgeFlash) { target in
+            backgroundItems.compactMap { $0.tint(target, style: backgroundStyle) }
+        }
     }
 
     private func updateCamera(dt: CGFloat) {

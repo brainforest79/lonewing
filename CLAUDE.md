@@ -5,14 +5,15 @@ An iOS game in Swift, SpriteKit and SwiftUI. The code is in `Lonewing/`.
 ## Folders
 
 - `App/`: app start (`LonewingApp`), `Settings` and `MusicPlayer`.
-- `Game/`: the game scene (`GameScene`, with its parts in `GameScene+Terrain`, `+Rocks`, `+MusicClock`, `+GhostRace`, `+VersusRace`, `+Markers`, `+Medals`, `+Result`, `+ShipLook`, `+Exhaust` and `+Sprint`; stored properties stay in `GameScene.swift` under the same titles), `GameMode`, the journey scale (`Journey`), `GhostRun`, `VersusCourse` and `CourseGenerator` (the terrain walker and the rock beats, used by the scene and the Versus course).
+- `Game/`: the game scene (`GameScene`, with its parts in `GameScene+Terrain`, `+Rocks`, `+MusicClock`, `+GhostRace`, `+VersusRace`, `+Markers`, `+Medals`, `+Result`, `+ShipLook`, `+Exhaust` and `+Sprint`; stored properties stay in `GameScene.swift` under the same titles), `GameMode`, the journey scale (`Journey`), `GhostRun`, `DebrisPassage` (when the space debris passes, and how the walls and rocks go away for it), `VersusCourse` and `CourseGenerator` (the terrain walker and the rock beats, used by the scene and the Versus course).
 - `Ships/`: the ship types (`Ships`), their paint (`ShipPaint`) and the ship nodes (`ShipNodes`).
 - `Versus/`: the network race. Session, race, transport, local transport, the view and the opponent ship.
 - `Background/`: the background. One file for each element (`SunItem`, `MoonItem` ...), `BackgroundItem` (the protocol, the world and the helpers) and `Landscape` (ridges, squares, stars, beams, speed lines).
 - `Medals/`: medals, the medals screen and the easter eggs.
 - `Art/`: drawn art for the tribute scenes, the mothership and the Ring Nebula.
+- `Painted/`: the painted look (debug menu: PAINTED). `PaintedArt` has the strokes and the colors, `PaintedRidge` the ridges, `PaintedLook` the nodes and the shader. Only the picture: the course does not know about it.
 - `Menus/`: the landing screen and its parts: splash, mode route, journey, icons and the debug menu.
-- `Assets.xcassets` and `Assets/`: images and audio. Do not move them.
+- `Assets.xcassets` and `Assets/`: images and audio. `Assets/Images/Scenes` has the pictures of background scenes. Do not move them.
 
 ## Rules
 

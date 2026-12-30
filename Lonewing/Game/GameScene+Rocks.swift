@@ -145,6 +145,7 @@ extension GameScene {
         node.zPosition = 3
         node.position = CGPoint(x: x, y: rock.y)
         addChild(node)
+        painted.paintRock(node, outline: rock.outline, radius: rock.radius)
         obstacles.append(Obstacle(node: node, radius: radius, spin: rock.spin, driftY: rock.drift ?? 0, targetBeat: targetBeat))
     }
 

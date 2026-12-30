@@ -25,6 +25,8 @@ struct BackgroundWorld {
     var mothershipExitX: CGFloat?
     /// The points that the tunnel scrolls from the start of a run until the given run time.
     var scrollUpTo: (CGFloat) -> CGFloat
+    /// Seconds since the start of the scene SPACE DEBRIS (below 0 before it); `nil` when this run does not have it.
+    var debrisTime: CGFloat?
 
     var isBlackout: Bool { mode == .blackout }
     /// The level ECLIPSE (not the element solar eclipse).

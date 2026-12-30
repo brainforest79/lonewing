@@ -23,6 +23,8 @@ struct DebugMenu: View {
     @AppStorage("background.squares") private var showsSquares = true
     @AppStorage("background.sharpEdges") private var hasSharpEdges = true
     @AppStorage("walls.test") private var hasWallTest = false
+    @AppStorage("background.painted") private var isPainted = false
+    @AppStorage("debris.test") private var hasDebrisTest = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -41,6 +43,8 @@ struct DebugMenu: View {
                 DebugToggleButton(title: "SQUARES", isOn: showsSquares) { showsSquares.toggle() }
                 DebugToggleButton(title: "SHARP EDGES", isOn: hasSharpEdges) { hasSharpEdges.toggle() }
                 DebugToggleButton(title: "WALL TEST", isOn: hasWallTest) { hasWallTest.toggle() }
+                DebugToggleButton(title: "PAINTED", isOn: isPainted) { isPainted.toggle() }
+                DebugToggleButton(title: "DEBRIS TEST", isOn: hasDebrisTest) { hasDebrisTest.toggle() }
             }
             // Continues on a second row when the buttons do not fit next to each other.
             WrappingRow(spacing: 6) {

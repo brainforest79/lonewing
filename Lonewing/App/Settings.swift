@@ -83,6 +83,16 @@ enum BackgroundStyle: String, CaseIterable {
         #endif
     }
 
+    /// Debug menu: PAINTED draws the walls, the rocks and the background with brush strokes (see `PaintedLook`).
+    /// A test: always false in a release build.
+    static var isPainted: Bool {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: "background.painted")
+        #else
+        return false
+        #endif
+    }
+
     /// Whether the ridges and tunnel walls are drawn with sharp edges. Debug menu: SHARP EDGES.
     /// Always true in a release build, where there is no debug menu to turn it off again.
     static var hasSharpEdges: Bool {
@@ -103,6 +113,7 @@ enum BackgroundElement: String, CaseIterable {
     case mothership     // each run starts inside a huge, dark old wreck and flies out of it after about 5 seconds
     case antares        // a very large red star that passes behind the tunnel at the place ANTARES
     case ringNebula     // the Ring Nebula, which passes at the place RING NEBULA; the sky gets its color
+    case spaceDebris    // a giant broken hull passes on a diagonal; the walls and the rocks go away for it (DebrisPassage)
 
     var title: String {
         switch self {
@@ -112,6 +123,7 @@ enum BackgroundElement: String, CaseIterable {
         case .antares: return "ANTARES"
         case .ringNebula: return "RING NEBULA"
         case .solarEclipse: return "SOLAR ECLIPSE"
+        case .spaceDebris: return "SPACE DEBRIS"
         }
     }
 
@@ -126,6 +138,16 @@ enum BackgroundElement: String, CaseIterable {
         return UserDefaults.standard.bool(forKey: key)
         #else
         return self == .antares || self == .ringNebula
+        #endif
+    }
+
+    /// Debug menu: DEBRIS TEST makes the space debris come after 8 seconds of a run (SPACE DEBRIS must be on too).
+    /// Always false in a release build.
+    static var hasDebrisTest: Bool {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: "debris.test")
+        #else
+        return false
         #endif
     }
 }

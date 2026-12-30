@@ -63,7 +63,8 @@ extension GameScene {
                 addChild(node)
                 parallaxLayers.append(ParallaxLayer(node: node, speedFactor: spec.0,
                                                     verticalFactor: spec.1, brightness: spec.3,
-                                                    sharpPath: sharpPath, oldPath: oldPath))
+                                                    sharpPath: sharpPath, oldPath: oldPath,
+                                                    away: (isTop ? 1 : -1) * (size.height * spec.2 + 40)))
             }
         }
 
@@ -254,11 +255,18 @@ extension GameScene {
         guard width > 1 else { return }
         // Looking up or down shifts far layers a little and near layers more.
         let shipOffset = ship.position.y - size.height / 2
+        // The painted look has its own sky and ridges. BLACKOUT and ECLIPSE keep their own look.
+        painted.setActive(paintedShown && mode != .blackout && mode != .eclipse, in: self)
+        // The ridges leave the screen while the space debris passes.
+        let away = debrisPassage?.ridgesAway(at: runTime) ?? 0
+        painted.updateBackground(scrolled: scrolled, shipY: ship.position.y, away: away)
+        for layer in parallaxLayers { layer.node.isHidden = painted.isActive }
+        for drifter in drifters { drifter.node.isHidden = painted.isActive || (drifter.isSquare && !squaresShown) }
         for i in parallaxLayers.indices {
             parallaxLayers[i].offset = (parallaxLayers[i].offset + scrolled * parallaxLayers[i].speedFactor)
                 .truncatingRemainder(dividingBy: width)
             parallaxLayers[i].node.position = CGPoint(x: -parallaxLayers[i].offset,
-                                                      y: -shipOffset * parallaxLayers[i].verticalFactor)
+                                                      y: -shipOffset * parallaxLayers[i].verticalFactor + away * parallaxLayers[i].away)
         }
         for drifter in drifters {
             let node = drifter.node
