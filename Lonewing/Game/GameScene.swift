@@ -207,10 +207,22 @@ final class GameScene: SKScene {
     /// before the sun) and of the tints (Antares comes before the Ring Nebula).
     let backgroundItems: [BackgroundItem] = [
         MothershipItem(), MoonItem(), AntaresItem(), RingNebulaItem(), SunItem(), SolarEclipseItem(),
-        SpaceDebrisItem()
+        SpaceDebrisItem(), MonolithItem(), LivingPlanetItem(), BlackHoleItem()
     ]
     /// The scene SPACE DEBRIS of this run (see `DebrisPassage`); nil when it does not come.
     var debrisPassage: DebrisPassage?
+    /// The scene MONOLITH of this run (see `MonolithPassage`); nil when it does not come.
+    var monolithPassage: MonolithPassage?
+    /// The scene LIVING PLANET of this run (see `PlanetPassage`); nil when it does not come.
+    var planetPassage: PlanetPassage?
+    /// The element of that scene: the ship can hit its growths, and it takes energy from the ship.
+    private(set) lazy var livingPlanet = backgroundItems.lazy.compactMap { $0 as? LivingPlanetItem }.first
+    let drainCover = SKShapeNode()     // the grey-green color of the ship while it loses energy
+    var shownDrain: CGFloat = 0
+    /// The final scene BLACK HOLE of this run (see `BlackHolePassage`); nil when it does not come.
+    var blackHolePassage: BlackHolePassage?
+    let infallCover = SKShapeNode()    // the red color of the ship near the black hole
+    var normalFrameRate: Int?          // of the view, while the black hole makes it lower
     private lazy var backgroundScrollUpTo: (CGFloat) -> CGFloat = { [unowned self] time in self.distanceScrolled(upTo: time) }
     let scoreLabel = SKLabelNode(fontNamed: "Menlo-Bold")
     let bestLabel = SKLabelNode(fontNamed: "Menlo")
@@ -559,7 +571,7 @@ final class GameScene: SKScene {
 
     let trail = SKEmitterNode()
     /// Smoke from a damaged ship: flat squares in black, grey and dark grey (one emitter for each shade).
-    private let smokeEmitters: [SKEmitterNode] = [SKEmitterNode(), SKEmitterNode(), SKEmitterNode()]
+    let smokeEmitters: [SKEmitterNode] = [SKEmitterNode(), SKEmitterNode(), SKEmitterNode()]
     // Flat exhaust (wedge styles): a unit triangle (length 1, height 1) scaled each frame.
     let flame = SKNode()
     let flameOuter = SKShapeNode()
@@ -1780,6 +1792,9 @@ final class GameScene: SKScene {
         distance = 0
         runTime = 0
         debrisPassage = nil
+        monolithPassage = nil
+        planetPassage = nil
+        endBlackHoleFall()
         let backgroundWorld = makeBackgroundWorld()
         for item in backgroundItems { item.reset(backgroundWorld) }   // the ship starts inside the mothership
         shake = 0
@@ -1875,7 +1890,15 @@ final class GameScene: SKScene {
         recPrevDistance = distance
         recPrevY = ship.position.y
         debrisPassage = planDebrisPassage()
-        if debrisPassage != nil { MusicPlayer.shared.prepareDebrisRumble() }
+        monolithPassage = planMonolithPassage()
+        planetPassage = planPlanetPassage()
+        blackHolePassage = planBlackHolePassage()
+        if debrisPassage != nil { MusicPlayer.shared.debrisRumble.prepare() }
+        if planetPassage != nil { MusicPlayer.shared.planetSound.prepare() }
+        if blackHolePassage != nil {
+            MusicPlayer.shared.blackHoleSound.prepare()
+            MusicPlayer.shared.farMusic.prepare()
+        }
         let backgroundWorld = makeBackgroundWorld()
         for item in backgroundItems { item.start(backgroundWorld) }   // aligns the mothership; the shapes on Antares start again
     }
@@ -1993,7 +2016,8 @@ final class GameScene: SKScene {
 
     /// What Sprint and a completed level have in common: the ship flies on by itself, the scroll slows down
     /// (see `update`), the rocks fade out, the thrusters stop, the music gets quiet and the phone gives a
-    /// success pulse. `present` shows the result screen after `sprintResultDelay`.
+    /// success pulse. `present` shows the result screen after `sprintResultDelay`. After the black hole it is dark and
+    /// silent first: the ship is gone, and the pulse, the music and the result come later.
     func beginFinish(present: @escaping () -> Void) {
         state = .finished
         canRestart = false
@@ -2020,18 +2044,28 @@ final class GameScene: SKScene {
 
         removeAction(forKey: "noShieldHaptic")   // no pulse on the result screen
         MusicPlayer.shared.stopThrusters()
-        MusicPlayer.shared.menu()
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        let hasBlackHole = blackHolePassage != nil
+        if hasBlackHole {
+            ship.isHidden = true
+        } else {
+            MusicPlayer.shared.menu()
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
         updateHUD()
 
         run(SKAction.sequence([
-            SKAction.wait(forDuration: sprintResultDelay),
+            SKAction.wait(forDuration: hasBlackHole ? TimeInterval(BlackHolePassage.result - BlackHolePassage.arrives)
+                                                    : sprintResultDelay),
             SKAction.run { [weak self] in
                 guard let self, self.state == .finished else { return }
                 present()
+                if hasBlackHole {
+                    self.fadeInBlackHoleResult()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }
                 self.canRestart = true
             }
-        ]))
+        ]), withKey: "showResult")
     }
 
     // MARK: - Touch
@@ -2134,7 +2168,7 @@ final class GameScene: SKScene {
             clockCorrection = abs(difference) < 0.1 ? 0 : difference
         }
         updateShieldLiquid(dt: dt)
-        updateDebrisSound()
+        updateSceneSounds()
 
         updateMusicClock(dt: dt)
         // `step` is dt, except during the lead-in of a ghost race, where it is nudged a little so that
@@ -2181,6 +2215,8 @@ final class GameScene: SKScene {
                 // The end of the level: no collision check in this frame.
                 distance = levelLength
                 completeLevel()
+            } else if let blackHolePassage, blackHolePassage.isTest, runTime >= blackHolePassage.arrival {
+                completeBlackHoleTest()
             }
             updatePlaces()
             updateMilestones()
@@ -2208,6 +2244,7 @@ final class GameScene: SKScene {
             item.publish(into: &backgroundWorld)   // the mothership gives the sun the place of its exit
         }
         updateShipEdge()
+        updateShipDrain()
         updateGoldenRecord(scrolled: scrolled, dt: dt)
         updateObstacles(scrolled: scrolled, dt: dt)
         updateMissiles(dt: dt)
@@ -2242,6 +2279,7 @@ final class GameScene: SKScene {
 
     private func updateShip(dt: CGFloat) {
         let oldY = ship.position.y
+        fallIntoBlackHole(dt: dt)
         switch state {
         case .ready, .finished:
             // Auto pilot: follow the middle of the open space until the player touches.
@@ -2306,6 +2344,12 @@ final class GameScene: SKScene {
         // Walls kill straight away, no matter how much shield is left.
         if smallestClearance < 0 {
             crash()
+            return
+        }
+
+        // The dark growths before the living planet: 2 shield points, as a large rock. Each one hits only one time.
+        if planetPassage != nil, livingPlanet?.strikes(ship.position, radius: shipRadius * 0.8, sceneSize: size) == true {
+            hitByMissile()
             return
         }
 
@@ -2427,7 +2471,14 @@ final class GameScene: SKScene {
     private func updateEclipse() {
         guard isEclipse else { return }
         eclipseDark.alpha = backgroundStyle == .nightSky ? eclipseNightSkyDarkAlpha : eclipseDarkAlpha
+        // The black hole has its own light: the dark layer, the beam and the glow go away.
+        let ownLight = 1 - DebrisPassage.smooth(blackHoleTime ?? 0, 1, 7)
+        eclipseDark.alpha *= ownLight
         guard state != .crashed else { return }
+        if ownLight < 1 {
+            for beam in eclipseBeams { beam.alpha = ownLight }
+        }
+        eclipseGlow.alpha = eclipseGlowAlpha * ownLight
         let c = cos(ship.zRotation), s = sin(ship.zRotation)
         let nose = CGPoint(x: ship.position.x + eclipseNoseOffset * c, y: ship.position.y + eclipseNoseOffset * s)
         for beam in eclipseBeams {
@@ -2445,7 +2496,9 @@ final class GameScene: SKScene {
         BackgroundWorld(size: size, style: backgroundStyle, mode: mode, isReady: state == .ready, dt: dt, scrolled: scrolled,
                         distance: distance, runTime: runTime, shipPosition: ship.position,
                         middleTextStrength: middleTextStrength(), skyColor: backgroundColor, mothershipExitX: nil,
-                        scrollUpTo: backgroundScrollUpTo, debrisTime: debrisPassage.map { runTime - $0.start })
+                        scrollUpTo: backgroundScrollUpTo, debrisTime: debrisPassage.map { runTime - $0.start },
+                        monolithTime: monolithPassage.map { runTime - $0.start },
+                        planetTime: planetPassage.map { runTime - $0.start }, blackHoleTime: blackHoleTime)
     }
 
     /// How strongly the white milestone or medal text in the middle shows: 0...1 (0 when both are hidden).
@@ -2615,7 +2668,7 @@ final class GameScene: SKScene {
             return
         }
         // Light-years. They can change inside one meter, so the text itself is compared.
-        let scoreText = "\(lightYearsText(lightYears(Double(distance), mode))) LY"
+        let scoreText = "\(lightYearsText(shownLightYears)) LY"
         if scoreText != shownScore {
             shownScore = scoreText
             scoreLabel.text = scoreText

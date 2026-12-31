@@ -22,6 +22,7 @@ final class SpaceDebrisItem: BackgroundItem {
     private let turn: (from: CGFloat, by: CGFloat) = (50.7 * .pi / 180, 14 * .pi / 180)
     private let z: CGFloat = -0.2                    // in front of the ridges, behind the mothership (-0.05) and the walls
     private let edgeStrength: CGFloat = 0.9          // the dark edge of the white ship
+    private let crashDim: CGFloat = 0.6              // how much darker the scene gets behind the result screen
 
     // Two large pieces hit each other.
     private let hitTime: CGFloat = 10.2
@@ -65,6 +66,7 @@ final class SpaceDebrisItem: BackgroundItem {
     private var motes: [Mote] = []
     private var textShade: SKSpriteNode?
     private var scoreShade: SKSpriteNode?
+    private var crashShade: SKSpriteNode?
     private let flowTime = SKUniform(name: "u_flow", float: 0)
     private var lastTime: CGFloat = 0
     private var extraTime: CGFloat = 0        // the light still flows after a crash, when the run time stands still
@@ -86,6 +88,7 @@ final class SpaceDebrisItem: BackgroundItem {
         dust = nil
         textShade = nil
         scoreShade = nil
+        crashShade = nil
         specks.removeAll()
         sparks.removeAll()
         hitSparks.removeAll()
@@ -225,6 +228,13 @@ final class SpaceDebrisItem: BackgroundItem {
         }
         textShade = shade(CGSize(width: w * 0.85, height: h * 0.8), CGPoint(x: w / 2, y: h / 2))
         scoreShade = shade(CGSize(width: 420, height: 190), CGPoint(x: w - 130, y: h - 45))
+        // After a crash the whole scene gets darker behind the result screen.
+        let dark = SKSpriteNode(color: UIColor(red: 0.05, green: 0.04, blue: 0.09, alpha: 1), size: CGSize(width: w + 60, height: h + 60))
+        dark.alpha = 0
+        dark.position = CGPoint(x: w / 2, y: h / 2)
+        dark.zPosition = z + 0.1
+        screen.addChild(dark)
+        crashShade = dark
     }
 
     /// A thin wedge with its point at the right side.
@@ -268,6 +278,7 @@ final class SpaceDebrisItem: BackgroundItem {
         let isNear = DebrisPassage.smooth(time, 3, 5) * (1 - DebrisPassage.smooth(time, 20, 23))
         textShade?.alpha = 0.75 * world.middleTextStrength * isNear
         scoreShade?.alpha = 0.5 * isNear
+        crashShade?.alpha = crashDim * DebrisPassage.smooth(extraTime, 0, 0.8)
         guard !root.isHidden else { return }
 
         let part = (time - comesIn) / (isGone - comesIn)

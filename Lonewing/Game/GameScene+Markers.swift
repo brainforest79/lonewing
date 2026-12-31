@@ -223,6 +223,12 @@ extension GameScene {
         positionMarker(finishMarker, atMeters: finishMeters)
         updateIndicator(finishIndicator, label: finishIndicatorLabel, atMeters: finishMeters, row: 0,
                         always: mode == .sprint)
+
+        // Near the black hole the counter runs in its own way, so the flag and the lines go away.
+        let shown = 1 - DebrisPassage.smooth(blackHoleTime ?? 0, BlackHolePassage.counterSlows, BlackHolePassage.counterSlows + 3)
+        for marker in [recordMarker, crashMarker, finishMarker] { marker.alpha = shown }
+        for marker in placeMarkers { marker.node.alpha = shown }
+        for indicator in [recordIndicator, crashIndicator, finishIndicator] { indicator.alpha *= shown }
     }
 
     // MARK: - Names of places
@@ -362,6 +368,8 @@ extension GameScene {
         let passed = Int(max(0, reached) / milestoneLY + 1e-6)
         guard passed > lastMilestone else { return }
         lastMilestone = passed
+        // Near the black hole the counter runs in its own way, and nothing hides the hole.
+        if let blackHoleTime, blackHoleTime > BlackHolePassage.counterSlows { return }
         let value = Double(passed) * milestoneLY
         guard value < end - 1 else { return }
         // A medal is on the screen or waits: the milestone is skipped (the counter went on above).

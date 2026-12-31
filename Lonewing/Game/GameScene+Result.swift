@@ -235,6 +235,14 @@ extension GameScene {
         goUnit.isHidden = false
         goSub.attributedText = styled([(lightYearsText(ly) + " ", .white), ("LY", accent), (" from home", .white)],
                                       size: 16, weight: .regular)
+        if blackHolePassage != nil {
+            // After the black hole: only the distance, under the first star of the other side.
+            goScore.attributedText = withoutTrailingKern(styled([(lightYearsText(ly), .white)],
+                                                                size: min(size.height * 0.22, 90), weight: .light))
+            goUnit.attributedText = withoutTrailingKern(spaced("LIGHT-YEARS FROM HOME", size: 11,
+                                                               weight: .regular, color: accent))
+            goSub.attributedText = NSAttributedString(string: "")
+        }
         continueTitle = "PLAY AGAIN"
         presentGameOverPanel()
     }

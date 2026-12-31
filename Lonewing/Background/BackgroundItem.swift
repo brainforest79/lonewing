@@ -27,6 +27,12 @@ struct BackgroundWorld {
     var scrollUpTo: (CGFloat) -> CGFloat
     /// Seconds since the start of the scene SPACE DEBRIS (below 0 before it); `nil` when this run does not have it.
     var debrisTime: CGFloat?
+    /// The same for the scene MONOLITH.
+    var monolithTime: CGFloat?
+    /// The same for the scene LIVING PLANET.
+    var planetTime: CGFloat?
+    /// The same for the final scene BLACK HOLE. It goes on after the finish, when the run time stands still.
+    var blackHoleTime: CGFloat?
 
     var isBlackout: Bool { mode == .blackout }
     /// The level ECLIPSE (not the element solar eclipse).

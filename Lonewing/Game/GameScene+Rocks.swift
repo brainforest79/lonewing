@@ -153,6 +153,7 @@ extension GameScene {
     /// When none are left, the beat planner takes over again.
     private func replayRecordedRocks() {
         guard let race = activeRace else { rocksHandedOver = true; return }
+        if let blackHoleTime, blackHoleTime >= 0 { return }   // no more rocks in the final scene
         let spawnDistance = size.width + rockSpawnOffset - ship.position.x
         while rockReplayIndex < race.rocks.count {
             let rock = race.rocks[rockReplayIndex]

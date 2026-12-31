@@ -18,7 +18,7 @@ struct DebrisPassage {
     /// debris is near, and ends when the debris is gone.
     static let soundLead: CGFloat = 6
     /// The game music gets quieter for the rumble: this part of its normal volume. (The volume of the rumble itself is
-    /// `debrisRumbleVolume` in `MusicPlayer`.)
+    /// `debrisRumble` in `MusicPlayer`; `updateSceneSounds` plays it.)
     static let musicLevel: CGFloat = 0.35
     /// The music fades down and up again in these seconds after the start of the scene.
     static let musicDown: ClosedRange<CGFloat> = -2...0.5
@@ -98,20 +98,10 @@ extension GameScene {
         return passage.check(points) == .closed ? nil : passage
     }
 
-    /// The rumble of the debris and the lower music, every frame: they follow the run time. The rumble fades out when
-    /// the run ends; the music then gets its volume from `MusicPlayer.crash`, `menu` or `lobby`.
-    func updateDebrisSound() {
-        guard let debrisPassage, state == .playing else {
-            MusicPlayer.shared.stopDebrisRumble()
-            return
-        }
-        MusicPlayer.shared.followDebrisRumble(at: TimeInterval(runTime - debrisPassage.start + DebrisPassage.soundLead))
-        MusicPlayer.shared.lowerMusic(to: Float(debrisPassage.musicShare(at: runTime)))
-    }
-
     /// How much of the wall height is left at the screen position `x` (at or past the right side): see `DebrisPassage`.
+    /// Also after a crash: the run time stands still then, so the walls stay away while the debris is there.
     func debrisWallShare(atX x: CGFloat) -> CGFloat {
-        guard let debrisPassage, state == .playing else { return 1 }
+        guard let debrisPassage else { return 1 }
         return debrisPassage.wallShare(atScroll: distanceScrolled(upTo: runTime) + x - size.width)
     }
 }

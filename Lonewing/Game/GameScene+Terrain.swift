@@ -57,10 +57,13 @@ extension GameScene {
         terrainWalker.tuning = tuning   // the mode can change after resetTunnel
         let x = last.x + segmentSpacing
         let share = debrisWallShare(atX: x)   // below 1 while the walls go away for the space debris
+        let monolithShare = monolithWallShare(atX: x)   // below 1 while the monolith passes: no roof, low ground
+        let planetShare = planetWallShare(atX: x)   // the same for the living planet
+        let hasBlackHole = (blackHoleTime ?? -1) >= 0   // the walls go away for the final scene
         let point = terrainWalker.next(progress: Double(progress), speed: Double(speed(at: runTime)),
                                        countsWait: state == .playing,
                                        allowsHighPass: state == .playing && !isBlackout && mode != .sprint && missiles.isEmpty
-                                           && share >= 1,
+                                           && share >= 1 && monolithShare >= 1 && planetShare >= 1 && !hasBlackHole,
                                        random: &terrainRandom)
         var segment = Segment(x: x, floorH: CGFloat(point.floorH), ceilH: CGFloat(point.ceilH),
                               floorBase: CGFloat(point.floorBase), ceilBase: CGFloat(point.ceilBase), isPass: point.isPass)
@@ -71,6 +74,20 @@ extension GameScene {
             segment.ceilH = hidden + (segment.ceilH - hidden) * share
             segment.isPass = true
         }
+        if monolithShare < 1 {
+            let heights = MonolithPassage.heights(floor: segment.floorH, ceiling: segment.ceilH, share: monolithShare,
+                                                  sceneHeight: size.height)
+            segment.floorH = heights.floor
+            segment.ceilH = heights.ceiling
+        }
+        if planetShare < 1 {
+            let heights = PlanetPassage.heights(floor: segment.floorH, ceiling: segment.ceilH, share: planetShare,
+                                                sceneHeight: size.height)
+            segment.floorH = heights.floor
+            segment.ceilH = heights.ceiling
+            segment.isPass = true   // no rocks and no missiles: the growths of the forest are the obstacles
+        }
+        openForBlackHole(&segment)
         return segment
     }
 
@@ -80,8 +97,10 @@ extension GameScene {
         while let last = segments.last, last.x < size.width + terrainReach {
             // A ghost race takes its points from the recorded course first; then the generator continues.
             if let race = activeRace, terrainReplayIndex < race.floorH.count {
-                segments.append(Segment(x: last.x + segmentSpacing, floorH: race.floorH[terrainReplayIndex],
-                                        ceilH: race.ceilH[terrainReplayIndex]))
+                var next = Segment(x: last.x + segmentSpacing, floorH: race.floorH[terrainReplayIndex],
+                                   ceilH: race.ceilH[terrainReplayIndex])
+                openForBlackHole(&next)   // the final scene is the same in each run
+                segments.append(next)
                 terrainReplayIndex += 1
                 if terrainReplayIndex >= race.floorH.count { restartTerrainSection() }
             } else if isVersusRun {

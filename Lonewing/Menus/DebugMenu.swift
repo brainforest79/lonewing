@@ -25,6 +25,9 @@ struct DebugMenu: View {
     @AppStorage("walls.test") private var hasWallTest = false
     @AppStorage("background.painted") private var isPainted = false
     @AppStorage("debris.test") private var hasDebrisTest = false
+    @AppStorage("monolith.test") private var hasMonolithTest = false
+    @AppStorage("planet.test") private var hasPlanetTest = false
+    @AppStorage("blackHole.test") private var hasBlackHoleTest = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -45,6 +48,9 @@ struct DebugMenu: View {
                 DebugToggleButton(title: "WALL TEST", isOn: hasWallTest) { hasWallTest.toggle() }
                 DebugToggleButton(title: "PAINTED", isOn: isPainted) { isPainted.toggle() }
                 DebugToggleButton(title: "DEBRIS TEST", isOn: hasDebrisTest) { hasDebrisTest.toggle() }
+                DebugToggleButton(title: "MONOLITH TEST", isOn: hasMonolithTest) { hasMonolithTest.toggle() }
+                DebugToggleButton(title: "PLANET TEST", isOn: hasPlanetTest) { hasPlanetTest.toggle() }
+                DebugToggleButton(title: "BLACK HOLE TEST", isOn: hasBlackHoleTest) { hasBlackHoleTest.toggle() }
             }
             // Continues on a second row when the buttons do not fit next to each other.
             WrappingRow(spacing: 6) {

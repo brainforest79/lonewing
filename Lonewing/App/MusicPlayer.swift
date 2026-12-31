@@ -23,10 +23,14 @@ final class MusicPlayer: NSObject {
 
     private let thrusterVolume: Float = 0.5
 
-    /// Volume of the rumble of the space debris (0.0 to 1.0). Change it here. (The level of the music
-    /// meanwhile, and all the times, are in `DebrisPassage`.)
-    private let debrisRumbleVolume: Float = 0.8
-    private let debrisRumbleFade: TimeInterval = 0.6   // the fade after a crash, a finish or a reset
+    /// The sounds of the scenes, with their volumes (0.0 to 1.0). Change the volumes here. (The level of the music
+    /// meanwhile, and all the times, are in `DebrisPassage`, `PlanetPassage` and `BlackHolePassage`.)
+    let debrisRumble = SceneSound(file: "spaceDebris", volume: 0.8)
+    let planetSound = SceneSound(file: "livingPlanet", volume: 1)
+    let blackHoleSound = SceneSound(file: "blackHole", volume: 1)
+    /// The whole game track, but dull and far away, with the same length: it plays at the same place as the game track.
+    let farMusic = SceneSound(file: "blackHoleMusic", volume: 0.8, setting: .music)
+    private var sceneSounds: [SceneSound] { [debrisRumble, planetSound, blackHoleSound, farMusic] }
 
     // Engine sound that loops while a run is in progress. It uses AVAudioEngine instead of
     // AVAudioPlayer: the buffer loops without a gap, and the pitch changes smoothly (changing
@@ -41,10 +45,9 @@ final class MusicPlayer: NSObject {
     private var thrusterRate: Float = 1
     private var thrusterLevel: Float = 1
 
-    private var debrisRumble: AVAudioPlayer?           // only in a run that has the space debris
-    private var debrisRumbleRetry: TimeInterval = 0    // after a failed start: not again before this position
-    private var debrisRumbleStarted = false
-    /// The part of its normal volume that the game music has now: below 1 while the space debris passes.
+    private var engineLevel: Float = 1
+    private var engineRate: Float = 1
+    /// The part of its normal volume that the game music has now: below 1 while a scene with a sound passes.
     private var musicShare: Float = 1
 
     private var players: [Track: AVAudioPlayer] = [:]
@@ -82,9 +85,9 @@ final class MusicPlayer: NSObject {
     }
 
     // Lobby <-> game switches swap tracks, so they get a longer crossfade.
-    // Each of these also ends the lower music of the space debris.
+    // Each of these also ends the lower music of a scene.
     func lobby() { musicShare = 1; play(.lobby, volume: lobbyVolume, duration: crossfadeDuration) }
-    func menu() { musicShare = 1; play(.game, volume: menuVolume, duration: crossfadeDuration) }
+    func menu(fade: TimeInterval? = nil) { musicShare = 1; play(.game, volume: menuVolume, duration: fade ?? crossfadeDuration) }
     func game() { musicShare = 1; play(.game, volume: gameVolume, duration: 0.3) }
     func crash() { musicShare = 1; play(.game, volume: crashVolume, duration: 0.1) }
 
@@ -152,6 +155,7 @@ final class MusicPlayer: NSObject {
         }
         thrusterRate = 1
         thrusterLevel = 1
+        setEngine(level: 1, rate: 1)
         thrusterPitch.rate = 1
         thrusterNode.volume = thrusterVolume
         thrusterNode.scheduleBuffer(buffer, at: nil, options: .loops)
@@ -164,8 +168,8 @@ final class MusicPlayer: NSObject {
         guard thrusterNode.isPlaying else { return }
         let value = max(-1, min(1, intensity))
         // Ease toward the target so the sound never jumps between frames.
-        let targetRate = 1 + value * 0.2
-        let targetLevel = 1 + abs(value) * 0.3
+        let targetRate = (1 + value * 0.2) * engineRate
+        let targetLevel = (1 + abs(value) * 0.3) * engineLevel
         thrusterRate += (targetRate - thrusterRate) * 0.15
         thrusterLevel += (targetLevel - thrusterLevel) * 0.15
         thrusterPitch.rate = thrusterRate
@@ -182,65 +186,33 @@ final class MusicPlayer: NSObject {
         thrusterEngine.pause()
     }
 
-    // MARK: Rumble of the space debris
+    // MARK: Sounds of the scenes
 
-    /// Opens the rumble for a new run, away from the main thread, so no frame is lost. Without the file it stays silent.
-    func prepareDebrisRumble() {
-        stopDebrisRumble()
-        guard Setting.soundEffects.isOn else { return }
-        guard let url = Bundle.main.url(forResource: "spaceDebris", withExtension: "mp3") else {
-            print("MusicPlayer: spaceDebris.mp3 is not in the app bundle")
-            return
-        }
-        let volume = debrisRumbleVolume
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let player = try AVAudioPlayer(contentsOf: url)
-                player.volume = volume
-                player.prepareToPlay()
-                DispatchQueue.main.async { MusicPlayer.shared.debrisRumble = player }
-            } catch {
-                print("MusicPlayer: cannot open spaceDebris: \(error)")
-            }
-        }
+    /// Fades the sounds of the scenes out. The next run opens them again.
+    func stopSceneSounds() {
+        sceneSounds.forEach { $0.stop() }
     }
 
-    /// Called every frame of a run with the place in the sound that belongs to the picture. Starts the rumble there,
-    /// or continues it there after a pause; does nothing while it plays.
-    func followDebrisRumble(at position: TimeInterval) {
-        // Not in the last half second: the sound can end a little before the picture.
-        guard let player = debrisRumble, !player.isPlaying, position >= debrisRumbleRetry,
-              position < player.duration - 0.5, Setting.soundEffects.isOn else { return }
-        if abs(player.currentTime - position) > 0.05 { player.currentTime = position }
-        if player.play() { debrisRumbleStarted = true } else { debrisRumbleRetry = position + 1 }
-    }
-
-    /// Called every frame of a run: the part of its normal volume that the game music gets while the space debris
-    /// passes. Only when the rumble really plays. The music itself runs on.
+    /// Called every frame of a run that has a scene with a sound: the part of its normal volume that the game music
+    /// gets. The music itself runs on.
     func lowerMusic(to share: Float) {
-        let share = debrisRumbleStarted ? share : 1
         guard share != musicShare else { return }
-        // Normally very small steps. A large one (the rumble started late) gets a soft fade.
-        let fade = abs(share - musicShare) > 0.1 ? debrisRumbleFade : 0.05
+        // Normally very small steps. A large one (the sound started late) gets a soft fade.
+        let fade = abs(share - musicShare) > 0.1 ? SceneSound.fade : 0.05
         musicShare = share
         guard current == .game, Setting.music.isOn else { return }
         players[.game]?.setVolume(currentVolume * share, fadeDuration: fade)
     }
 
-    /// Fades the rumble out. The next run gets a new player.
-    func stopDebrisRumble() {
-        debrisRumbleRetry = 0
-        debrisRumbleStarted = false
-        guard let player = debrisRumble else { return }
-        debrisRumble = nil
-        guard player.isPlaying else { return }
-        player.setVolume(0, fadeDuration: debrisRumbleFade)
-        DispatchQueue.main.asyncAfter(deadline: .now() + debrisRumbleFade) { player.stop() }
+    /// Makes the thrusters quieter and lower (1 = normal). `updateThrusters` uses the values.
+    func setEngine(level: Float, rate: Float) {
+        engineLevel = level
+        engineRate = rate
     }
 
     /// Call after the "SOUND EFFECTS" setting changed.
     func soundEffectsChanged() {
-        if !Setting.soundEffects.isOn { stopDebrisRumble() }
+        if !Setting.soundEffects.isOn { stopSceneSounds() }
         if Setting.soundEffects.isOn, thrustersWanted { startThrusters() } else { silenceThrusters() }
     }
 
@@ -299,7 +271,71 @@ final class MusicPlayer: NSObject {
 
     @objc private func pause() {
         players.values.forEach { $0.pause() }
-        debrisRumble?.pause()   // `followDebrisRumble` continues it
+        sceneSounds.forEach { $0.pause() }   // `follow` continues them
         silenceThrusters()
+    }
+}
+
+/// A sound that belongs to one scene of the background and follows its picture (space debris, living planet, black hole).
+final class SceneSound {
+    static let fade: TimeInterval = 0.6   // the fade after a crash, a finish or a reset
+
+    private let file: String
+    private let volume: Float
+    private let setting: Setting               // the setting that turns it off
+    private var player: AVAudioPlayer?         // only in a run that has the scene
+    private var retry: TimeInterval = 0        // after a failed start: not again before this position
+    private(set) var hasStarted = false
+
+    init(file: String, volume: Float, setting: Setting = .soundEffects) {
+        self.file = file
+        self.volume = volume
+        self.setting = setting
+    }
+
+    /// Opens the sound for a new run, away from the main thread, so no frame is lost. Without the file it stays silent.
+    func prepare() {
+        stop()
+        guard setting.isOn else { return }
+        guard let url = Bundle.main.url(forResource: file, withExtension: "mp3") else {
+            print("MusicPlayer: \(file).mp3 is not in the app bundle")
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            do {
+                let player = try AVAudioPlayer(contentsOf: url)
+                player.volume = volume
+                player.prepareToPlay()
+                DispatchQueue.main.async { self.player = player }
+            } catch {
+                print("MusicPlayer: cannot open \(self.file): \(error)")
+            }
+        }
+    }
+
+    /// Called every frame of a run with the place in the sound that belongs to the picture (below 0: not yet). Starts
+    /// the sound there, or continues it there after a pause; does nothing while it plays.
+    func follow(at position: TimeInterval) {
+        // Not in the last half second: the sound can end a little before the picture.
+        guard let player, !player.isPlaying, position >= retry, position < player.duration - 0.5,
+              setting.isOn else { return }
+        if abs(player.currentTime - position) > 0.05 { player.currentTime = position }
+        if player.play() { hasStarted = true } else { retry = position + 1 }
+    }
+
+    /// The part of its normal volume that the sound has (1 = normal).
+    func setLevel(_ level: Float) { player?.volume = volume * level }
+
+    func pause() { player?.pause() }
+
+    /// Fades the sound out. The next run gets a new player.
+    func stop() {
+        retry = 0
+        hasStarted = false
+        guard let player else { return }
+        self.player = nil
+        guard player.isPlaying else { return }
+        player.setVolume(0, fadeDuration: Self.fade)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.fade) { player.stop() }
     }
 }

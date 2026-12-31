@@ -114,6 +114,9 @@ enum BackgroundElement: String, CaseIterable {
     case antares        // a very large red star that passes behind the tunnel at the place ANTARES
     case ringNebula     // the Ring Nebula, which passes at the place RING NEBULA; the sky gets its color
     case spaceDebris    // a giant broken hull passes on a diagonal; the walls and the rocks go away for it (DebrisPassage)
+    case monolith       // a monolith on a wide plain; it glows and pulses when the ship is near (MonolithPassage)
+    case livingPlanet   // a green forest, then a planet with a ring that knows that the ship is there (PlanetPassage)
+    case blackHole      // the end of a level: a black hole bends the light and takes the ship (BlackHolePassage)
 
     var title: String {
         switch self {
@@ -124,6 +127,9 @@ enum BackgroundElement: String, CaseIterable {
         case .ringNebula: return "RING NEBULA"
         case .solarEclipse: return "SOLAR ECLIPSE"
         case .spaceDebris: return "SPACE DEBRIS"
+        case .monolith: return "MONOLITH"
+        case .livingPlanet: return "LIVING PLANET"
+        case .blackHole: return "BLACK HOLE"
         }
     }
 
@@ -132,12 +138,13 @@ enum BackgroundElement: String, CaseIterable {
 
     /// Whether the element is drawn. Off by default in debug builds. In a release build it is always off for now,
     /// because it is not decided yet when each element shows. The exception is `antares`: it is decided (it shows
-    /// when the player passes the place), so it is always on in a release build. The same for `ringNebula`.
+    /// when the player passes the place), so it is always on in a release build. The same for `ringNebula`
+    /// and `blackHole` (the end of each level).
     var isShown: Bool {
         #if DEBUG
         return UserDefaults.standard.bool(forKey: key)
         #else
-        return self == .antares || self == .ringNebula
+        return self == .antares || self == .ringNebula || self == .blackHole
         #endif
     }
 
@@ -146,6 +153,36 @@ enum BackgroundElement: String, CaseIterable {
     static var hasDebrisTest: Bool {
         #if DEBUG
         return UserDefaults.standard.bool(forKey: "debris.test")
+        #else
+        return false
+        #endif
+    }
+
+    /// Debug menu: MONOLITH TEST makes the monolith come after 8 seconds of a run (MONOLITH must be on too).
+    /// Always false in a release build.
+    static var hasMonolithTest: Bool {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: "monolith.test")
+        #else
+        return false
+        #endif
+    }
+
+    /// Debug menu: PLANET TEST makes the living planet come after 8 seconds of a run (LIVING PLANET must be on too).
+    /// Always false in a release build.
+    static var hasPlanetTest: Bool {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: "planet.test")
+        #else
+        return false
+        #endif
+    }
+
+    /// Debug menu: BLACK HOLE TEST makes the final scene come after 8 seconds of a run (BLACK HOLE must be on too).
+    /// Always false in a release build.
+    static var hasBlackHoleTest: Bool {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: "blackHole.test")
         #else
         return false
         #endif

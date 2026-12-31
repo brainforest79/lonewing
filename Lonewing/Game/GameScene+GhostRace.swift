@@ -205,6 +205,8 @@ extension GameScene {
             ghostEndTimer += dt
             alpha *= max(0, 1 - ghostEndTimer / ghostEndFade)
         }
+        // The ghost goes out before the black hole takes the player's ship.
+        if let blackHoleTime { alpha *= 1 - DebrisPassage.smooth(blackHoleTime, 20, 26) }
         ghostShip.isHidden = alpha <= 0 || x < -60
         guard !ghostShip.isHidden else { return }
         ghostShip.alpha = alpha
